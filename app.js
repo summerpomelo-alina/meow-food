@@ -1,0 +1,994 @@
+/* =========================================================
+   喵食口袋 — 截圖收藏美食口袋名單
+   - 截圖 → Claude 解析店名 / 地址 / 分類 / 品項
+   - 想吃分數、想吃 Top 3、拜訪後評分 + 美食回憶照片
+   - 地圖 + GPS，靠近（預設 2 公里）時跳通知
+   - 四隻貓主題切換
+   資料存在 localStorage；回憶照片存在 IndexedDB。
+   ========================================================= */
+'use strict';
+
+/* ---------- 常數 ---------- */
+const CATS = ['早午餐', '咖啡廳', '甜點', '西式', '日式', '韓式', '中式', '台式小吃', '火鍋', '燒肉', '東南亞', '素食', '酒吧', '其他'];
+const THEMES = [
+  { id: 'c1', name: '茶茶', meta: '#E8DCCC' },  // 米白橘虎斑
+  { id: 'c2', name: '發發', meta: '#E4DCD3' },  // 賓士
+  { id: 'c3', name: '招招', meta: '#E2DDD6' },  // 藍眼重點色
+  { id: 'c4', name: '木木', meta: '#DDD5C5' },  // 棕虎斑
+];
+const OLD_PLACEHOLDER_NAMES = ['奶茶橘', '賓士', '藍眼', '虎斑'];
+const WANT_LABELS = ['有點好奇', '想吃看看', '蠻想吃的', '非常想吃', '現在就想去'];
+const RATE_LABELS = ['普通', '還可以', '不錯', '很好吃', '念念不忘'];
+const NOTIFY_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 同一家 6 小時內只提醒一次
+const STORE_KEY = 'meowfood.places.v1';
+const SET_KEY = 'meowfood.settings.v1';
+const DEFAULT_CENTER = [25.0418, 121.5654]; // 台北
+
+/* ---------- 小工具 ---------- */
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const hasLoc = p => typeof p.lat === 'number' && typeof p.lng === 'number';
+const catChar = name => (name || '其').slice(0, 1);
+const fmtDate = t => t ? new Date(t).toLocaleDateString('zh-TW', { year: 'numeric', month: 'long', day: 'numeric' }) : '';
+
+function distM(a, b) {
+  const R = 6371000, rad = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * rad, dLng = (b.lng - a.lng) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+const fmtDist = m => m < 1000 ? `${Math.round(m / 10) * 10} 公尺` : `${(m / 1000).toFixed(1)} 公里`;
+
+/* ---------- 儲存 ---------- */
+function loadJSON(key, fallback) {
+  try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; }
+}
+function saveJSON(key, val) {
+  try { localStorage.setItem(key, JSON.stringify(val)); return true; }
+  catch (e) { toast('儲存空間不足，請先匯出備份並刪除一些店家'); console.error(e); return false; }
+}
+
+let places = loadJSON(STORE_KEY, []);
+let settings = Object.assign(
+  { apiKey: '', model: 'claude-opus-5-5', radiusKm: 2, theme: 'c1', catNames: THEMES.map(t => t.name) },
+  loadJSON(SET_KEY, {}));
+// 之前存的暫用名字換成真名
+settings.catNames = THEMES.map((t, i) => {
+  const n = settings.catNames?.[i];
+  return !n || n === OLD_PLACEHOLDER_NAMES[i] ? t.name : n;
+});
+const savePlaces = () => saveJSON(STORE_KEY, places);
+const saveSettings = () => saveJSON(SET_KEY, settings);
+const catName = id => settings.catNames[THEMES.findIndex(t => t.id === id)] || '';
+const curCatName = () => catName(settings.theme);
+
+/* ---------- 回憶照片（IndexedDB） ---------- */
+const photoDB = (() => {
+  let dbp = null;
+  const open = () => dbp || (dbp = new Promise((res, rej) => {
+    const r = indexedDB.open('meowfood', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('photos', { keyPath: 'id' });
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  }));
+  const run = async (mode, fn) => {
+    const db = await open();
+    return new Promise((res, rej) => {
+      const t = db.transaction('photos', mode);
+      const req = fn(t.objectStore('photos'));
+      t.oncomplete = () => res(req && req.result);
+      t.onerror = () => rej(t.error);
+    });
+  };
+  return {
+    put: rec => run('readwrite', s => s.put(rec)),
+    get: id => run('readonly', s => s.get(id)),
+    del: id => run('readwrite', s => s.delete(id)),
+  };
+})();
+const urlCache = new Map();
+async function photoURL(id, kind = 'thumb') {
+  const key = id + ':' + kind;
+  if (urlCache.has(key)) return urlCache.get(key);
+  try {
+    const rec = await photoDB.get(id);
+    if (!rec) return null;
+    const u = URL.createObjectURL(rec[kind] || rec.full);
+    urlCache.set(key, u); return u;
+  } catch { return null; }
+}
+function hydratePhotos(root = document) {
+  $$('img[data-pid]', root).forEach(async img => {
+    const u = await photoURL(img.dataset.pid, img.dataset.kind || 'thumb');
+    if (u) img.src = u;
+  });
+}
+async function deletePhotoRecords(ids = []) {
+  for (const id of ids) {
+    try { await photoDB.del(id); } catch {}
+    for (const k of ['thumb', 'full']) { const u = urlCache.get(id + ':' + k); if (u) { URL.revokeObjectURL(u); urlCache.delete(id + ':' + k); } }
+  }
+}
+
+/* ---------- 狀態 ---------- */
+let me = null;                 // 目前位置 {lat, lng, acc}
+let lastRenderPos = null;
+let watchId = null;
+let filter = { status: 'all', cat: '全部', sort: 'distance' };
+let draft = null;              // 編輯中的資料
+let openDetailId = null;
+let viewing = null;            // 照片檢視 {placeId, photoId}
+
+/* =========================================================
+   主題（四隻貓）
+   ========================================================= */
+function applyTheme(id, { announce = false } = {}) {
+  if (!THEMES.some(t => t.id === id)) id = 'c1';
+  settings.theme = id;
+  document.documentElement.dataset.theme = id;
+  const meta = THEMES.find(t => t.id === id).meta;
+  $('meta[name="theme-color"]').setAttribute('content', meta);
+  renderCatSwitch();
+  if (announce) toast(`今天由「${curCatName()}」陪你覓食`);
+}
+function renderCatSwitch() {
+  $('#curCatName').textContent = curCatName();
+  $('#catSwitch').innerHTML = THEMES.map((t, i) => `
+    <button class="cs-btn" data-theme-btn="${t.id}" aria-pressed="${settings.theme === t.id}">
+      <span class="avatar" style="--head:url('assets/cats/${t.id}-head.jpg')"></span>
+      <span>${esc(settings.catNames[i] || t.name)}</span>
+    </button>`).join('');
+}
+
+/* =========================================================
+   地圖
+   ========================================================= */
+let map = null, markerLayer = null, meMarker = null, meCircle = null;
+const markerById = new Map();
+
+function initMap() {
+  if (!window.L) { $('#mapStatus').textContent = '地圖載入失敗（需要網路）'; return; }
+  map = L.map('map', { zoomControl: false }).setView(DEFAULT_CENTER, 13);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19, attribution: '&copy; OpenStreetMap',
+  }).addTo(map);
+  markerLayer = L.layerGroup().addTo(map);
+}
+
+function renderMarkers() {
+  if (!map) return;
+  markerLayer.clearLayers(); markerById.clear();
+  const nearIds = new Set(nearbyList().map(x => x.p.id));
+  for (const p of visiblePlaces()) {
+    if (!hasLoc(p)) continue;
+    const icon = L.divIcon({
+      className: '',
+      html: `<div class="pin ${p.visited ? 'done' : ''} ${nearIds.has(p.id) ? 'near' : ''}"><div class="b"><span>${esc(catChar(p.category))}</span></div></div>`,
+      iconSize: [34, 42], iconAnchor: [5, 40], popupAnchor: [12, -36],
+    });
+    const m = L.marker([p.lat, p.lng], { icon }).addTo(markerLayer);
+    m.bindPopup(`<b>${esc(p.name)}</b><br><small>${esc(p.category || '其他')}${p.visited ? '・去過' : ''}</small><br><button class="pop-btn" data-open="${p.id}">查看</button>`);
+    markerById.set(p.id, m);
+  }
+}
+
+function updateMeOnMap() {
+  if (!map || !me) return;
+  const ll = [me.lat, me.lng];
+  const r = settings.radiusKm * 1000;
+  const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#B98560';
+  if (!meMarker) {
+    meMarker = L.marker(ll, { icon: L.divIcon({ className: '', html: '<div class="me-pin"></div>', iconSize: [38, 38], iconAnchor: [19, 19] }), zIndexOffset: 1000 }).addTo(map);
+    meCircle = L.circle(ll, { radius: r, weight: 1.5, dashArray: '4 6' }).addTo(map);
+  } else {
+    meMarker.setLatLng(ll); meCircle.setLatLng(ll); meCircle.setRadius(r);
+  }
+  meCircle.setStyle({ color: accent, fillColor: accent, fillOpacity: .06 });
+}
+
+function fitAll() {
+  if (!map) return;
+  const pts = visiblePlaces().filter(hasLoc).map(p => [p.lat, p.lng]);
+  if (me) pts.push([me.lat, me.lng]);
+  if (pts.length === 0) return map.setView(DEFAULT_CENTER, 13);
+  if (pts.length === 1) return map.setView(pts[0], 15);
+  map.fitBounds(pts, { padding: [40, 40], maxZoom: 16 });
+}
+
+/* =========================================================
+   定位 + 靠近提醒
+   ========================================================= */
+function startWatch() {
+  if (!('geolocation' in navigator)) { $('#mapStatus').textContent = '此裝置不支援定位'; return; }
+  if (watchId != null) { if (me && map) map.setView([me.lat, me.lng], 15); return; }
+  $('#mapStatus').textContent = '定位中…';
+  watchId = navigator.geolocation.watchPosition(onPos, onPosErr, { enableHighAccuracy: true, maximumAge: 30000, timeout: 30000 });
+}
+
+let firstFix = true;
+function onPos(pos) {
+  me = { lat: pos.coords.latitude, lng: pos.coords.longitude, acc: pos.coords.accuracy };
+  $('#btnLocate').classList.add('on');
+  $('#mapStatus').textContent = `定位中・提醒範圍 ${settings.radiusKm} 公里`;
+  updateMeOnMap();
+  if (firstFix && map) { firstFix = false; places.some(hasLoc) ? fitAll() : map.setView([me.lat, me.lng], 15); }
+  checkNearby();
+  // 移動超過 50 公尺才重畫清單距離
+  if (!lastRenderPos || distM(lastRenderPos, me) > 50) { lastRenderPos = me; renderAll(); }
+}
+function onPosErr(err) {
+  const msg = { 1: '定位權限被拒絕，請到瀏覽器設定開啟', 2: '暫時找不到位置', 3: '定位逾時' }[err.code] || '定位失敗';
+  $('#mapStatus').textContent = msg;
+  if (err.code === 1) { navigator.geolocation.clearWatch(watchId); watchId = null; $('#btnLocate').classList.remove('on'); }
+}
+
+function nearbyList() {
+  if (!me) return [];
+  const r = settings.radiusKm * 1000;
+  return places
+    .filter(p => !p.visited && hasLoc(p))
+    .map(p => ({ p, d: distM(me, p) }))
+    .filter(x => x.d <= r)
+    .sort((a, b) => (b.p.want || 0) - (a.p.want || 0) || a.d - b.d);
+}
+
+function checkNearby() {
+  const near = nearbyList();
+  renderNearbyBanner(near);
+  const now = Date.now();
+  let changed = false;
+  for (const { p, d } of near) {
+    if (p.lastNotifiedAt && now - p.lastNotifiedAt < NOTIFY_COOLDOWN_MS) continue;
+    p.lastNotifiedAt = now; changed = true;
+    notifyNear(p, d);
+  }
+  if (changed) savePlaces();
+}
+
+function renderNearbyBanner(near) {
+  const el = $('#nearbyBanner');
+  if (!near.length) { el.classList.add('hidden'); return; }
+  const top = near[0];
+  el.innerHTML = `<div class="avatar" aria-hidden="true"></div>
+    <div><b>${esc(curCatName())}發現口袋名單就在附近</b>
+    <span class="small">「${esc(top.p.name)}」${fmtDist(top.d)}${near.length > 1 ? `，另外還有 ${near.length - 1} 家` : ''}，可以進去吃。</span></div>
+    <button class="chip-btn" data-open="${top.p.id}">看看</button>`;
+  el.classList.remove('hidden');
+}
+
+async function notifyNear(p, d) {
+  const title = `${curCatName()}提醒你：口袋名單就在附近`;
+  const body = `現在離「${p.name}」很近（${fmtDist(d)}），可以進去吃。`;
+  toast(body, 5000);
+  try { navigator.vibrate && navigator.vibrate([120, 60, 120]); } catch {}
+  await showSystemNotification(title, body, { id: p.id });
+}
+
+async function showSystemNotification(title, body, data = {}) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return false;
+  const opts = { body, icon: `assets/cats/${settings.theme}-head.jpg`, badge: 'icons/icon-192.png', tag: 'meow-' + (data.id || 'test'), data };
+  try {
+    const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration();
+    if (reg) { await reg.showNotification(title, opts); return true; }
+    new Notification(title, opts); return true;
+  } catch (e) { console.warn('notification failed', e); return false; }
+}
+
+/* =========================================================
+   Claude：解析截圖
+   ========================================================= */
+const EXTRACT_SCHEMA = {
+  type: 'object',
+  properties: {
+    is_restaurant: { type: 'boolean' },
+    name: { type: 'string' },
+    branch: { type: 'string' },
+    address: { type: 'string' },
+    category: { type: 'string', enum: CATS },
+    dishes: { type: 'array', items: { type: 'string' } },
+    note: { type: 'string' },
+  },
+  required: ['is_restaurant', 'name', 'branch', 'address', 'category', 'dishes', 'note'],
+  additionalProperties: false,
+};
+
+const EXTRACT_PROMPT = `這是使用者在 Instagram、Threads 或廣告上看到的餐廳截圖，想存進美食口袋名單。請讀出：
+- name：店名（不含分店名）
+- branch：分店名，沒有就留空字串
+- address：完整地址，照截圖上的寫法（台灣地址用中文，例如「台北市大安區忠孝東路四段 1 號」）。截圖上沒寫就留空字串，不要猜或編造。
+- category：從清單中選最接近的一個：${CATS.join('、')}
+- dishes：截圖中提到或看得到的招牌品項名稱，最多 6 個，用簡短名稱
+- note：一句話重點（例如營業時間、價位、要不要訂位），沒有就留空字串
+如果截圖跟餐廳或食物無關，is_restaurant 設為 false，其他欄位留空。`;
+
+async function analyzeScreenshot(base64, mediaType) {
+  const model = settings.model || 'claude-opus-5-5';
+  const useFallback = model !== 'claude-haiku-5-5';
+  const body = {
+    model,
+    max_tokens: 8000,
+    output_config: { effort: 'low', format: { type: 'json_schema', schema: EXTRACT_SCHEMA } },
+    messages: [{
+      role: 'user',
+      content: [
+        { type: 'image', source: { type: 'base64', media_type: mediaType, data: base64 } },
+        { type: 'text', text: EXTRACT_PROMPT },
+      ],
+    }],
+  };
+  const headers = {
+    'content-type': 'application/json',
+    'x-api-key': settings.apiKey,
+    'anthropic-version': '2023-06-01',
+    'anthropic-dangerous-direct-browser-access': 'true',
+  };
+  if (useFallback) { body.fallbacks = 'default'; headers['anthropic-beta'] = 'server-side-fallback-2026-07-01'; }
+
+  let res = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers, body: JSON.stringify(body) });
+  // 若帳號不支援 fallbacks beta，拿掉再試一次
+  if (res.status === 400 && useFallback) {
+    const t = await res.clone().text();
+    if (/fallback/i.test(t)) {
+      delete body.fallbacks; delete headers['anthropic-beta'];
+      res = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers, body: JSON.stringify(body) });
+    }
+  }
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try { const j = await res.json(); msg = j.error?.message || msg; } catch {}
+    if (res.status === 401) msg = 'API Key 不正確，請到設定檢查';
+    if (res.status === 429) msg = '請求太頻繁，稍等一下再試';
+    if (res.status === 529 || res.status >= 500) msg = 'Claude 暫時忙碌中，稍後再試';
+    throw new Error(msg);
+  }
+  const data = await res.json();
+  if (data.stop_reason === 'refusal') throw new Error('這張圖無法解析，請手動輸入');
+  const text = (data.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
+  if (!text) throw new Error('沒有收到解析結果');
+  return JSON.parse(text);
+}
+
+/* ---------- 圖片處理 ---------- */
+function loadImage(fileOrBlob) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(fileOrBlob);
+    const img = new Image();
+    img.onload = () => { resolve(img); setTimeout(() => URL.revokeObjectURL(url), 1000); };
+    img.onerror = () => reject(new Error('讀不到這張圖片'));
+    img.src = url;
+  });
+}
+function drawScaled(img, maxSide) {
+  const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+  const w = Math.round(img.naturalWidth * scale), h = Math.round(img.naturalHeight * scale);
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h); ctx.drawImage(img, 0, 0, w, h);
+  return c;
+}
+const resizeTo = (img, maxSide, q) => drawScaled(img, maxSide).toDataURL('image/jpeg', q);
+const resizeBlob = (img, maxSide, q) => new Promise(r => drawScaled(img, maxSide).toBlob(r, 'image/jpeg', q));
+
+/* ---------- 地址 → 座標（OpenStreetMap Nominatim） ---------- */
+function addressCandidates(p) {
+  const out = [];
+  const a = (p.address || '').replace(/\s+/g, '');
+  if (a) {
+    out.push(a);
+    const noFloor = a.replace(/(\d+|[一二三四五六七八九十]+)(樓|F|f)(之\d+)?.*$/, '').replace(/[、,，].*$/, '');
+    if (noFloor !== a) out.push(noFloor);
+    const road = a.match(/^(.*?(路|街|大道)([一二三四五六七八九十]+段)?)/);
+    if (road) out.push(road[1]);
+  }
+  if (p.name) out.push(p.name);
+  return [...new Set(out)];
+}
+async function geocode(p) {
+  for (const q of addressCandidates(p)) {
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=zh-TW&countrycodes=tw,jp,kr,hk,mo,sg,th&q=${encodeURIComponent(q)}`;
+      const r = await fetch(url, { headers: { Accept: 'application/json' } });
+      if (r.ok) {
+        const j = await r.json();
+        if (j[0]) return { lat: +j[0].lat, lng: +j[0].lon, approx: q !== (p.address || '').replace(/\s+/g, '') };
+      }
+    } catch (e) { console.warn('geocode', e); }
+    await sleep(1100); // Nominatim 每秒最多 1 次
+  }
+  return null;
+}
+
+async function locatePlace(p, { silent = false } = {}) {
+  if (!silent) toast(`正在找「${p.name}」的位置…`);
+  const g = await geocode(p);
+  const cur = places.find(x => x.id === p.id);
+  if (!cur) return;
+  if (g) {
+    cur.lat = g.lat; cur.lng = g.lng; cur.geoSource = g.approx ? 'approx' : 'address';
+    savePlaces(); renderAll();
+    if (!silent) toast(`已在地圖上標出「${cur.name}」`);
+    if (map && !silent) map.setView([cur.lat, cur.lng], 16);
+    checkNearby();
+  } else if (!silent) {
+    toast(`找不到「${cur.name}」的位置，可以編輯地址寫完整一點再試`, 4500);
+  }
+  if (openDetailId === cur.id) renderDetail(cur);
+}
+
+/* =========================================================
+   清單
+   ========================================================= */
+function allCategories() {
+  const used = places.map(p => p.category).filter(Boolean);
+  return [...new Set([...CATS, ...used])];
+}
+
+function visiblePlaces() {
+  return places.filter(p =>
+    (filter.status === 'all' || (filter.status === 'done') === !!p.visited) &&
+    (filter.cat === '全部' || p.category === filter.cat));
+}
+
+function sortPlaces(arr) {
+  const d = p => (me && hasLoc(p)) ? distM(me, p) : Infinity;
+  const by = {
+    distance: (a, b) => d(a) - d(b) || (b.want || 0) - (a.want || 0),
+    want: (a, b) => (b.want || 0) - (a.want || 0) || d(a) - d(b),
+    rating: (a, b) => (b.rating || 0) - (a.rating || 0) || (b.want || 0) - (a.want || 0),
+    new: (a, b) => (b.createdAt || 0) - (a.createdAt || 0),
+  }[filter.sort];
+  return [...arr].sort(by);
+}
+
+function renderCatFilter() {
+  const used = [...new Set(places.map(p => p.category).filter(Boolean))];
+  const el = $('#catFilter');
+  if (!used.length) { el.innerHTML = ''; return; }
+  if (filter.cat !== '全部' && !used.includes(filter.cat)) filter.cat = '全部';
+  const ordered = allCategories().filter(c => used.includes(c));
+  el.innerHTML = ['全部', ...ordered].map(c => {
+    const n = c === '全部' ? places.length : places.filter(p => p.category === c).length;
+    return `<button class="chip ${filter.cat === c ? 'active' : ''}" data-cat="${esc(c)}">${esc(c)}<span class="n">${n}</span></button>`;
+  }).join('');
+}
+
+const miniPaws = n => `<span class="mini-paws" aria-label="${n} 分">${'<i></i>'.repeat(n)}</span>`;
+
+function renderList() {
+  const list = sortPlaces(visiblePlaces());
+  const nearIds = new Set(nearbyList().map(x => x.p.id));
+  $('#empty').classList.toggle('hidden', places.length > 0);
+  if (places.length && !list.length) {
+    $('#list').innerHTML = `<p class="muted center small">這裡還沒有店家。</p>`;
+    return;
+  }
+  $('#list').innerHTML = list.map(p => {
+    const dist = me && hasLoc(p) ? fmtDist(distM(me, p)) : (hasLoc(p) ? '' : '未定位');
+    const score = p.visited
+      ? (p.rating ? `<span class="tag outline">評分 ${miniPaws(p.rating)}</span>` : `<span class="tag outline">待評分</span>`)
+      : (p.want ? `<span class="tag outline">想吃 ${miniPaws(p.want)}</span>` : '');
+    const memId = p.visited && p.photos?.[0];
+    const thumb = memId
+      ? `<img class="thumb" data-pid="${memId}" alt="">`
+      : p.thumb ? `<img class="thumb" src="${p.thumb}" alt="">` : `<div class="thumb">${esc(catChar(p.category))}</div>`;
+    const items = (p.items || []).filter(Boolean);
+    return `<button class="card ${nearIds.has(p.id) ? 'near' : ''}" data-open="${p.id}">
+      ${thumb}
+      <div class="card-main">
+        <div class="card-title">${esc(p.name)}</div>
+        <div class="card-sub">${esc(p.address || '沒有地址')}</div>
+        <div class="card-sub">${items.length ? esc(items.join('・')) : ''}</div>
+        <div class="card-meta">
+          <span class="tag">${esc(p.category || '其他')}</span>
+          ${p.visited ? '<span class="tag done">去過</span>' : ''}
+          ${score}
+          <span class="dist">${dist}</span>
+        </div>
+      </div>
+    </button>`;
+  }).join('');
+  hydratePhotos($('#list'));
+}
+
+function renderAll() {
+  renderCatFilter();
+  renderList();
+  renderMarkers();
+  renderNearbyBanner(nearbyList());
+}
+
+/* =========================================================
+   抽屜 / 覆蓋層
+   ========================================================= */
+function openSheet(id) {
+  $$('.sheet').forEach(s => s.classList.add('hidden'));
+  $('#backdrop').classList.remove('hidden');
+  $('#' + id).classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+}
+function closeSheets() {
+  $$('.sheet').forEach(s => s.classList.add('hidden'));
+  $('#backdrop').classList.add('hidden');
+  document.body.style.overflow = '';
+  openDetailId = null;
+}
+const closeOverlays = () => { $$('.overlay').forEach(o => o.classList.add('hidden')); viewing = null; };
+
+/* ---------- 貓掌評分元件（掌的圖案跟著主題貓） ---------- */
+function mountPaws(el, value, labels, onChange) {
+  const draw = v => {
+    el.innerHTML = [1, 2, 3, 4, 5].map(i =>
+      `<button type="button" class="paw ${i <= v ? 'on' : ''}" data-v="${i}" aria-label="${i} 分"></button>`).join('') +
+      `<span class="paw-label">${v ? labels[v - 1] : '點貓掌評分'}</span>`;
+  };
+  draw(value || 0);
+  el.onclick = e => {
+    const b = e.target.closest('.paw'); if (!b) return;
+    let v = +b.dataset.v;
+    if (v === value) v = 0; // 再點一次同一顆＝清除
+    value = v; draw(v); onChange(v);
+  };
+}
+
+/* ---------- 新增 / 編輯 ---------- */
+function openEdit(p = null) {
+  draft = p
+    ? { id: p.id, category: p.category, want: p.want || 0, thumb: p.thumb || null, suggestions: [] }
+    : { id: null, category: null, want: 0, thumb: null, suggestions: [] };
+  const f = $('#editForm');
+  f.reset();
+  $('#editTitle').textContent = p ? '編輯店家' : '新增口袋名單';
+  if (p) {
+    f.elements.name.value = p.name || ''; f.elements.address.value = p.address || ''; f.elements.note.value = p.note || '';
+    (p.items || []).forEach((it, i) => { if (f.elements['item' + i]) f.elements['item' + i].value = it || ''; });
+  }
+  setPreview(draft.thumb);
+  $('#aiStatus').className = 'ai-status hidden';
+  $('#suggestBox').classList.add('hidden');
+  renderCatPicker();
+  mountPaws($('#wantPaws'), draft.want, WANT_LABELS, v => { draft.want = v; });
+  openSheet('sheetEdit');
+}
+
+function setPreview(src) {
+  const img = $('#shotPreview');
+  if (src) { img.src = src; img.classList.remove('hidden'); $('#drop').classList.add('has-img'); }
+  else { img.removeAttribute('src'); img.classList.add('hidden'); $('#drop').classList.remove('has-img'); }
+}
+
+function renderCatPicker() {
+  const cats = allCategories();
+  if (draft.category && !cats.includes(draft.category)) cats.push(draft.category);
+  $('#catPicker').innerHTML = cats.map(c =>
+    `<button type="button" class="chip ${draft.category === c ? 'active' : ''}" data-pick="${esc(c)}">${esc(c)}</button>`).join('');
+}
+
+function setAiStatus(kind, html) {
+  const el = $('#aiStatus');
+  el.className = 'ai-status ' + (kind || '');
+  el.innerHTML = html;
+}
+
+async function handleImageFile(file) {
+  if (!file || !file.type.startsWith('image/')) return toast('請選擇圖片檔');
+  if (!draft) openEdit();
+  let img;
+  try { img = await loadImage(file); } catch (e) { return toast(e.message); }
+  draft.thumb = resizeTo(img, 360, 0.6);
+  setPreview(resizeTo(img, 900, 0.8));
+
+  if (!settings.apiKey) {
+    setAiStatus('err', '還沒設定 Claude API Key，請先手動填寫；到右上角設定後就能自動解析。');
+    return;
+  }
+  setAiStatus('', `<div class="avatar" aria-hidden="true"></div><span>${esc(curCatName())}正在看截圖…</span>`);
+  $('#btnSave').disabled = true;
+  try {
+    const dataUrl = resizeTo(img, 1568, 0.85);
+    const r = await analyzeScreenshot(dataUrl.split(',')[1], 'image/jpeg');
+    if (!draft) return; // 使用者已關閉
+    if (!r.is_restaurant) { setAiStatus('err', '這張好像不是餐廳資訊，請手動填寫'); return; }
+    const f = $('#editForm');
+    if (r.name) f.elements.name.value = r.name + (r.branch ? ' ' + r.branch : '');
+    if (r.address) f.elements.address.value = r.address;
+    if (r.category) { draft.category = r.category; renderCatPicker(); }
+    if (r.note && !f.elements.note.value) f.elements.note.value = r.note;
+    draft.suggestions = (r.dishes || []).filter(Boolean).slice(0, 6);
+    renderSuggestions();
+    setAiStatus('ok', `<div class="avatar" style="animation:none" aria-hidden="true"></div><span>讀完了！${r.address ? '' : '截圖上沒有地址，'}請確認一下資料。</span>`);
+  } catch (e) {
+    console.error(e);
+    setAiStatus('err', `解析失敗：${esc(e.message)}。可以手動填寫。`);
+  } finally {
+    $('#btnSave').disabled = false;
+  }
+}
+
+function renderSuggestions() {
+  const box = $('#suggestBox');
+  if (!draft.suggestions.length) { box.classList.add('hidden'); return; }
+  $('#suggestChips').innerHTML = draft.suggestions.map(s => `<button type="button" class="chip" data-sug="${esc(s)}">＋ ${esc(s)}</button>`).join('');
+  box.classList.remove('hidden');
+}
+
+function saveEdit(e) {
+  e.preventDefault();
+  const f = $('#editForm');
+  const name = f.elements.name.value.trim();
+  if (!name) return toast('請填店名');
+  const items = [0, 1, 2].map(i => f.elements['item' + i].value.trim());
+  const address = f.elements.address.value.trim();
+  let p = draft.id && places.find(x => x.id === draft.id);
+  const isNew = !p;
+  const addrChanged = p && p.address !== address;
+  if (isNew) {
+    p = { id: uid(), createdAt: Date.now(), visited: false, rating: 0, review: '', got: [false, false, false], photos: [] };
+    places.unshift(p);
+  }
+  Object.assign(p, { name, address, items, note: f.elements.note.value.trim(), category: draft.category || '其他', want: draft.want, thumb: draft.thumb });
+  if (addrChanged) { delete p.lat; delete p.lng; }
+  savePlaces();
+  draft = null;
+  closeSheets();
+  renderAll();
+  toast(isNew ? `「${name}」收進口袋了` : '已更新');
+  if (!hasLoc(p) && (address || name)) locatePlace(p);
+}
+
+/* ---------- 詳情 ---------- */
+function openDetail(id) {
+  const p = places.find(x => x.id === id); if (!p) return;
+  openSheet('sheetDetail');
+  openDetailId = id;
+  renderDetail(p);
+}
+
+function renderDetail(p) {
+  $('#dName').textContent = p.name;
+  const d = me && hasLoc(p) ? fmtDist(distM(me, p)) : '';
+  const mapsQ = encodeURIComponent(`${p.name} ${p.address || ''}`.trim());
+  const items = (p.items || []).map((t, i) => ({ t, i })).filter(x => x.t);
+  p.photos = p.photos || [];
+  const body = $('#detailBody');
+  body.innerHTML = `
+    ${p.thumb ? `<img class="d-hero" src="${p.thumb}" alt="截圖">` : ''}
+    <div class="card-meta" style="margin-top:10px">
+      <span class="tag">${esc(p.category || '其他')}</span>
+      ${p.visited ? '<span class="tag done">去過</span>' : '<span class="tag outline">想去</span>'}
+      ${d ? `<span class="dist">距離 ${d}</span>` : ''}
+    </div>
+    <div class="d-addr">${esc(p.address || '沒有地址')}
+      ${!hasLoc(p) ? '<br><small class="danger">還沒有地圖位置（可以編輯地址寫完整一點）</small>' : ''}</div>
+    <div class="row">
+      <a class="secondary" href="https://www.google.com/maps/search/?api=1&query=${mapsQ}" target="_blank" rel="noopener">導航</a>
+      ${hasLoc(p) ? `<button class="secondary" data-act="show">地圖上看</button>` : ''}
+    </div>
+
+    <div class="d-section">
+      <h4>想吃分數</h4>
+      <div class="paws" id="dWant"></div>
+    </div>
+
+    <div class="d-section">
+      <h4>想吃品項 Top 3 <span class="en">to order</span></h4>
+      ${items.length ? `<ul class="order-list">${items.map(({ t, i }) => `
+        <li class="${p.got?.[i] ? 'got' : ''}"><span class="rk">${i + 1}</span>${esc(t)}
+        <input type="checkbox" data-got="${i}" ${p.got?.[i] ? 'checked' : ''} aria-label="已點"></li>`).join('')}</ul>
+        <button class="primary" data-act="order" style="margin-top:10px">點餐小抄（給店員看）</button>`
+        : '<p class="muted small">還沒填想吃的品項，按下方「編輯」加上吧。</p>'}
+    </div>
+
+    <div class="d-section">
+      <h4>拜訪紀錄 <span class="en">memories</span></h4>
+      ${p.visited ? `
+        <div class="visit-box">
+          <div class="small muted">${fmtDate(p.visitedAt)} 去過</div>
+          <div style="margin-top:8px;font-family:var(--serif);font-weight:700">整體感覺</div>
+          <div class="paws" id="dRate"></div>
+          <textarea id="dReview" class="note-area" rows="3" maxlength="500" placeholder="好吃嗎？下次還想點什麼？">${esc(p.review || '')}</textarea>
+          <div class="memories" id="memGrid">
+            ${p.photos.map(id => `<button class="mem" data-photo="${id}"><img data-pid="${id}" alt="美食回憶"></button>`).join('')}
+            <button class="add-mem" data-act="addPhoto"><span class="paw-img" aria-hidden="true"></span>加照片</button>
+          </div>
+          <button class="chip-btn" data-act="unvisit" style="margin-top:12px">改回「還沒去」</button>
+        </div>` : `
+        <button class="primary" data-act="visit">我去過了，來評分</button>`}
+    </div>
+
+    ${p.note ? `<div class="d-section"><h4>備註</h4><p style="white-space:pre-wrap;margin:0" class="small">${esc(p.note)}</p></div>` : ''}
+
+    <div class="row" style="margin-top:24px">
+      <button class="secondary" data-act="edit">編輯</button>
+      <button class="secondary danger" data-act="delete">刪除</button>
+    </div>`;
+  hydratePhotos(body);
+
+  mountPaws($('#dWant'), p.want || 0, WANT_LABELS, v => { p.want = v; savePlaces(); renderAll(); });
+  if (p.visited) {
+    mountPaws($('#dRate'), p.rating || 0, RATE_LABELS, v => { p.rating = v; savePlaces(); renderAll(); });
+    $('#dReview').oninput = e => { p.review = e.target.value; savePlaces(); };
+  }
+
+  body.onclick = async e => {
+    const got = e.target.closest('[data-got]');
+    if (got) {
+      const i = +got.dataset.got; p.got = p.got || [false, false, false]; p.got[i] = got.checked;
+      got.closest('li').classList.toggle('got', got.checked); savePlaces(); return;
+    }
+    const ph = e.target.closest('[data-photo]');
+    if (ph) return openViewer(p, ph.dataset.photo);
+    const act = e.target.closest('[data-act]')?.dataset.act; if (!act) return;
+    if (act === 'show') { closeSheets(); window.scrollTo({ top: 0, behavior: 'smooth' }); map?.setView([p.lat, p.lng], 17); markerById.get(p.id)?.openPopup(); }
+    if (act === 'order') openOrderCard(p);
+    if (act === 'visit') { p.visited = true; p.visitedAt = Date.now(); savePlaces(); renderAll(); renderDetail(p); toast('記得幫這家評分，也可以放幾張照片當回憶'); }
+    if (act === 'unvisit') { p.visited = false; savePlaces(); renderAll(); renderDetail(p); }
+    if (act === 'addPhoto') { $('#memoryInput').click(); }
+    if (act === 'edit') openEdit(p);
+    if (act === 'delete') {
+      if (!confirm(`確定要把「${p.name}」從口袋拿出來嗎？${p.photos.length ? `\n（${p.photos.length} 張回憶照片也會一起刪除）` : ''}`)) return;
+      await deletePhotoRecords(p.photos);
+      places = places.filter(x => x.id !== p.id); savePlaces(); closeSheets(); renderAll(); toast('已刪除');
+    }
+  };
+}
+
+/* ---------- 美食回憶照片 ---------- */
+async function addMemoryPhotos(files) {
+  const p = places.find(x => x.id === openDetailId);
+  if (!p || !files.length) return;
+  try { navigator.storage?.persist?.(); } catch {}
+  toast(`正在存 ${files.length} 張照片…`);
+  let ok = 0;
+  for (const file of files) {
+    if (!file.type.startsWith('image/')) continue;
+    try {
+      const img = await loadImage(file);
+      const [full, thumb] = await Promise.all([resizeBlob(img, 1600, 0.82), resizeBlob(img, 420, 0.72)]);
+      const id = uid();
+      await photoDB.put({ id, placeId: p.id, full, thumb, createdAt: Date.now() });
+      p.photos = p.photos || [];
+      p.photos.push(id); ok++;
+    } catch (e) { console.error(e); }
+  }
+  savePlaces(); renderAll();
+  if (openDetailId === p.id) renderDetail(p);
+  toast(ok ? `已加入 ${ok} 張美食回憶` : '照片存不進去，請再試一次');
+}
+
+async function openViewer(p, photoId) {
+  const u = await photoURL(photoId, 'full');
+  if (!u) return toast('找不到這張照片');
+  const rec = await photoDB.get(photoId);
+  viewing = { placeId: p.id, photoId };
+  $('#viewerImg').src = u;
+  $('#viewerDate').textContent = rec ? fmtDate(rec.createdAt) : '';
+  $('#viewer').classList.remove('hidden');
+}
+
+async function deleteViewingPhoto() {
+  if (!viewing) return;
+  if (!confirm('刪除這張照片？')) return;
+  const p = places.find(x => x.id === viewing.placeId);
+  await deletePhotoRecords([viewing.photoId]);
+  if (p) { p.photos = (p.photos || []).filter(id => id !== viewing.photoId); savePlaces(); renderAll(); if (openDetailId === p.id) renderDetail(p); }
+  closeOverlays();
+}
+
+function openOrderCard(p) {
+  const items = (p.items || []).filter(Boolean);
+  $('#orderInner').innerHTML = `
+    <figure class="polaroid"><div class="body-img" style="aspect-ratio:1"></div></figure>
+    <h2>${esc(p.name)}</h2>
+    <ol>${items.map(t => `<li>${esc(t)}</li>`).join('')}</ol>
+    <p>麻煩您，我想點這些，謝謝。</p>`;
+  $('#orderCard').classList.remove('hidden');
+}
+
+/* ---------- 設定 ---------- */
+function openSettings() {
+  $('#apiKey').value = settings.apiKey || '';
+  $('#modelSel').value = settings.model;
+  $('#radius').value = settings.radiusKm;
+  $('#radiusVal').textContent = settings.radiusKm;
+  $('#catNames').innerHTML = THEMES.map((t, i) => `
+    <label><span class="avatar" style="--head:url('assets/cats/${t.id}-head.jpg')"></span>
+    <input data-catname="${i}" maxlength="8" value="${esc(settings.catNames[i] || t.name)}" aria-label="第 ${i + 1} 隻貓的名字"></label>`).join('');
+  updateNotifyState();
+  openSheet('sheetSettings');
+}
+function updateNotifyState() {
+  const el = $('#notifyState');
+  if (!('Notification' in window)) {
+    const ios = /iPhone|iPad/.test(navigator.userAgent);
+    el.textContent = ios ? 'iPhone 需要先「加入主畫面」再從主畫面開啟，才能開啟系統通知（iOS 16.4 以上）。目前會用 App 內提示加震動提醒。' : '這個瀏覽器不支援系統通知，會用 App 內提示提醒。';
+    return;
+  }
+  el.textContent = { granted: '通知已開啟', denied: '通知被封鎖，請到瀏覽器／系統設定開啟', default: '尚未開啟通知' }[Notification.permission];
+}
+
+const blobToDataURL = b => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(b); });
+
+async function exportData() {
+  toast('正在打包備份…');
+  const photos = {};
+  for (const p of places) for (const id of p.photos || []) {
+    try { const rec = await photoDB.get(id); if (rec) photos[id] = { createdAt: rec.createdAt, data: await blobToDataURL(rec.full) }; } catch {}
+  }
+  const blob = new Blob([JSON.stringify({ app: 'meowfood', version: 2, exportedAt: new Date().toISOString(), places, photos })], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `喵食口袋備份-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+async function importData(file) {
+  try {
+    const j = JSON.parse(await file.text());
+    const incoming = Array.isArray(j) ? j : j.places;
+    if (!Array.isArray(incoming)) throw new Error('格式不對');
+    toast('匯入中…');
+    for (const [id, ph] of Object.entries(j.photos || {})) {
+      try {
+        const full = await (await fetch(ph.data)).blob();
+        const thumb = await resizeBlob(await loadImage(full), 420, 0.72);
+        await photoDB.put({ id, full, thumb, createdAt: ph.createdAt || Date.now() });
+      } catch (e) { console.warn('photo import', e); }
+    }
+    const byId = new Map(places.map(p => [p.id, p]));
+    let added = 0;
+    for (const p of incoming) { if (p && p.id && p.name) { if (!byId.has(p.id)) added++; byId.set(p.id, p); } }
+    places = [...byId.values()];
+    savePlaces(); renderAll(); toast(`匯入完成，新增 ${added} 家`);
+  } catch (e) { toast('匯入失敗：' + e.message); }
+}
+
+/* ---------- 吐司 ---------- */
+let toastTimer;
+function toast(msg, ms = 2600) {
+  const t = $('#toast');
+  t.textContent = msg; t.classList.remove('hidden');
+  t.style.animation = 'none'; void t.offsetWidth; t.style.animation = '';
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add('hidden'), ms);
+}
+
+/* =========================================================
+   事件綁定
+   ========================================================= */
+function bindEvents() {
+  $('#btnAdd').onclick = () => openEdit();
+  $('#btnSettings').onclick = openSettings;
+  $('#btnLocate').onclick = startWatch;
+  $('#btnFitAll').onclick = fitAll;
+  $('#backdrop').onclick = () => { draft = null; closeSheets(); };
+  $$('[data-close]').forEach(b => b.onclick = () => { draft = null; closeSheets(); });
+  $$('[data-close-overlay]').forEach(b => b.onclick = closeOverlays);
+  $('#btnDelPhoto').onclick = deleteViewingPhoto;
+
+  // 主題切換
+  $('#catSwitch').onclick = e => {
+    const b = e.target.closest('[data-theme-btn]'); if (!b) return;
+    applyTheme(b.dataset.themeBtn, { announce: true });
+    saveSettings(); updateMeOnMap(); renderAll();
+    if (openDetailId) renderDetail(places.find(x => x.id === openDetailId));
+  };
+
+  // 任何 data-open 的按鈕（卡片、地圖 popup、附近提醒）
+  document.addEventListener('click', e => {
+    const o = e.target.closest('[data-open]');
+    if (o && !o.closest('.sheet')) openDetail(o.dataset.open);
+  });
+
+  $('#statusSeg').onclick = e => {
+    const b = e.target.closest('[data-status]'); if (!b) return;
+    filter.status = b.dataset.status;
+    $$('#statusSeg .seg-btn').forEach(x => x.classList.toggle('active', x === b));
+    renderAll();
+  };
+  $('#sortSel').onchange = e => { filter.sort = e.target.value; renderList(); };
+  $('#catFilter').onclick = e => {
+    const b = e.target.closest('[data-cat]'); if (!b) return;
+    filter.cat = b.dataset.cat; renderAll();
+  };
+
+  // 新增表單
+  $('#fileInput').onchange = e => { handleImageFile(e.target.files[0]); e.target.value = ''; };
+  const drop = $('#drop');
+  drop.addEventListener('dragover', e => { e.preventDefault(); });
+  drop.addEventListener('drop', e => { e.preventDefault(); handleImageFile(e.dataTransfer.files[0]); });
+  document.addEventListener('paste', e => {
+    if ($('#sheetEdit').classList.contains('hidden')) return;
+    const f = [...(e.clipboardData?.files || [])].find(x => x.type.startsWith('image/'));
+    if (f) handleImageFile(f);
+  });
+  $('#catPicker').onclick = e => {
+    const b = e.target.closest('[data-pick]'); if (!b) return;
+    draft.category = draft.category === b.dataset.pick ? null : b.dataset.pick; renderCatPicker();
+  };
+  $('#btnAddCat').onclick = () => {
+    const v = $('#customCat').value.trim(); if (!v) return;
+    draft.category = v; $('#customCat').value = '';
+    renderCatPicker();
+  };
+  $('#suggestChips').onclick = e => {
+    const b = e.target.closest('[data-sug]'); if (!b) return;
+    const f = $('#editForm');
+    const slot = [0, 1, 2].find(i => !f.elements['item' + i].value.trim());
+    if (slot === undefined) return toast('前三名已經填滿了');
+    f.elements['item' + slot].value = b.dataset.sug; b.remove();
+  };
+  $('#editForm').onsubmit = saveEdit;
+  $('#memoryInput').onchange = e => { addMemoryPhotos([...e.target.files]); e.target.value = ''; };
+
+  // 設定
+  $('#radius').oninput = e => { $('#radiusVal').textContent = e.target.value; };
+  $('#btnSaveSettings').onclick = () => {
+    settings.apiKey = $('#apiKey').value.trim();
+    settings.model = $('#modelSel').value;
+    settings.radiusKm = +$('#radius').value;
+    $$('[data-catname]').forEach(inp => { settings.catNames[+inp.dataset.catname] = inp.value.trim() || THEMES[+inp.dataset.catname].name; });
+    saveSettings(); closeSheets();
+    renderCatSwitch(); updateMeOnMap(); renderAll();
+    if (me) $('#mapStatus').textContent = `定位中・提醒範圍 ${settings.radiusKm} 公里`;
+    toast('設定已儲存');
+  };
+  $('#btnNotify').onclick = async () => {
+    if (!('Notification' in window)) return updateNotifyState();
+    const r = await Notification.requestPermission();
+    updateNotifyState();
+    if (r === 'granted') toast('通知開啟了，靠近口袋名單時會提醒你');
+  };
+  $('#btnTestNotify').onclick = async () => {
+    const ok = await showSystemNotification(`${curCatName()}提醒你`, '現在離這家口袋名單很近，可以進去吃。');
+    toast(ok ? '已送出系統通知' : '（App 內提示）現在離這家口袋名單很近，可以進去吃。');
+  };
+  $('#btnExport').onclick = exportData;
+  $('#importFile').onchange = e => { if (e.target.files[0]) importData(e.target.files[0]); e.target.value = ''; };
+
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    if ($$('.overlay').some(o => !o.classList.contains('hidden'))) return closeOverlays();
+    draft = null; closeSheets();
+  });
+
+  // 從通知點進來
+  navigator.serviceWorker?.addEventListener('message', e => { if (e.data?.type === 'open' && e.data.id) openDetail(e.data.id); });
+}
+
+/* =========================================================
+   啟動
+   ========================================================= */
+async function boot() {
+  applyTheme(settings.theme);
+  initMap();
+  bindEvents();
+  renderAll();
+  if (places.some(hasLoc)) fitAll();
+
+  // 有權限（或無法得知）就直接開始定位；被拒絕則等使用者按按鈕
+  let state = 'prompt';
+  try { state = (await navigator.permissions.query({ name: 'geolocation' })).state; } catch {}
+  if (state !== 'denied') startWatch();
+  else $('#mapStatus').textContent = '定位被關閉，點右上按鈕重試';
+
+  // 從通知 / 連結開啟某家店
+  const id = new URLSearchParams(location.search).get('id');
+  if (id) openDetail(id);
+
+  // 補定位：之前沒找到座標的店家
+  const missing = places.filter(p => !hasLoc(p) && p.address && !p.geoTried);
+  for (const p of missing) { p.geoTried = true; await locatePlace(p, { silent: true }); }
+  if (missing.length) savePlaces();
+
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW', e));
+  }
+}
+
+// 從背景切回來時立刻檢查一次
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && me) checkNearby();
+});
+
+boot();

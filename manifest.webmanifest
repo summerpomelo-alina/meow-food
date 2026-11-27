@@ -1,0 +1,17 @@
+{
+  "name": "喵食口袋",
+  "short_name": "喵食口袋",
+  "description": "截圖收藏的美食口袋名單，由家裡四隻貓陪你覓食。",
+  "lang": "zh-Hant",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#E8DCCC",
+  "theme_color": "#E8DCCC",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

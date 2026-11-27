@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="zh-Hant" data-theme="c1">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>喵食口袋</title>
+  <meta name="description" content="截圖收藏的美食口袋名單，由家裡四隻貓陪你覓食。" />
+  <meta name="theme-color" content="#E8DCCC" />
+
+  <!-- 加到主畫面（iOS / Android） -->
+  <link rel="manifest" href="manifest.webmanifest" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="喵食口袋" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" href="icons/favicon-64.png" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@1,500&family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- ===== 頂部 ===== -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="avatar head" aria-hidden="true"></div>
+      <div>
+        <h1>喵食口袋</h1>
+        <p class="en">Meow Food Notes</p>
+      </div>
+    </div>
+    <button class="icon-btn" id="btnSettings" aria-label="設定">
+      <svg viewBox="0 0 24 24"><use href="#i-gear" /></svg>
+    </button>
+  </header>
+
+  <main>
+    <!-- ===== 主題切換：四隻貓 ===== -->
+    <section class="cat-switch" aria-label="切換貓咪主題">
+      <p class="cs-label">今天陪你覓食的是 <b id="curCatName"></b></p>
+      <div class="cs-row" id="catSwitch"></div>
+    </section>
+
+    <!-- ===== 地圖 ===== -->
+    <section class="map-card">
+      <div id="map" aria-label="口袋名單地圖"></div>
+      <div class="map-tools">
+        <button class="map-btn" id="btnLocate" aria-label="定位我的位置">
+          <svg viewBox="0 0 24 24"><use href="#i-locate" /></svg>
+        </button>
+        <button class="map-btn" id="btnFitAll" aria-label="顯示全部店家">
+          <svg viewBox="0 0 24 24"><use href="#i-expand" /></svg>
+        </button>
+      </div>
+      <div class="map-status" id="mapStatus">尚未開啟定位</div>
+    </section>
+
+    <!-- ===== 附近提醒 ===== -->
+    <section class="nearby hidden" id="nearbyBanner" aria-live="polite"></section>
+
+    <!-- ===== 篩選 ===== -->
+    <div class="section-title">
+      <h2>口袋名單</h2><span class="en">My Pocket List</span>
+    </div>
+    <section class="filters">
+      <div class="seg" role="tablist" id="statusSeg">
+        <button class="seg-btn active" data-status="all">全部</button>
+        <button class="seg-btn" data-status="todo">想去</button>
+        <button class="seg-btn" data-status="done">去過</button>
+      </div>
+      <select id="sortSel" class="sort-sel" aria-label="排序">
+        <option value="distance">依距離</option>
+        <option value="want">依想吃分數</option>
+        <option value="rating">依評分</option>
+        <option value="new">最新加入</option>
+      </select>
+    </section>
+    <div class="chips" id="catFilter"></div>
+
+    <!-- ===== 清單 ===== -->
+    <section class="list" id="list"></section>
+    <div class="empty hidden" id="empty">
+      <figure class="polaroid">
+        <div class="body-img" role="img" aria-label="家裡的貓"></div>
+        <figcaption>口袋還是空的</figcaption>
+      </figure>
+      <p class="muted">看到想吃的店，截圖後按右下角「新增」收進來。</p>
+    </div>
+  </main>
+
+  <!-- ===== 新增按鈕 ===== -->
+  <button class="fab" id="btnAdd" aria-label="新增口袋名單">
+    <span class="paw-img" aria-hidden="true"></span>
+    <span>新增</span>
+  </button>
+
+  <!-- ===== 底部抽屜 ===== -->
+  <div class="sheet-backdrop hidden" id="backdrop"></div>
+
+  <!-- 新增 / 編輯 -->
+  <section class="sheet hidden" id="sheetEdit" role="dialog" aria-modal="true" aria-labelledby="editTitle">
+    <div class="sheet-handle"></div>
+    <div class="sheet-head">
+      <h2 id="editTitle">新增口袋名單</h2>
+      <button class="icon-btn small" data-close aria-label="關閉"><svg viewBox="0 0 24 24"><use href="#i-x" /></svg></button>
+    </div>
+    <div class="sheet-body">
+      <label class="drop" id="drop">
+        <input type="file" accept="image/*" id="fileInput" hidden />
+        <img id="shotPreview" class="hidden" alt="截圖預覽" />
+        <div class="drop-inner" id="dropInner">
+          <div class="avatar head lg" aria-hidden="true"></div>
+          <b>上傳 IG／廣告截圖</b>
+          <span class="muted small">AI 會讀出店名與地址</span>
+        </div>
+      </label>
+      <div class="ai-status hidden" id="aiStatus"></div>
+
+      <form id="editForm" autocomplete="off">
+        <label class="field">
+          <span>店名 *</span>
+          <input name="name" required maxlength="60" placeholder="例如：日光早午餐 信義店" />
+        </label>
+        <label class="field">
+          <span>地址</span>
+          <input name="address" maxlength="120" placeholder="例如：台北市信義區松仁路 100 號" />
+        </label>
+
+        <div class="field">
+          <span>分類標籤</span>
+          <div class="chips wrap" id="catPicker"></div>
+          <div class="inline-add">
+            <input id="customCat" maxlength="10" placeholder="自訂標籤，如：拉麵" />
+            <button type="button" class="chip-btn" id="btnAddCat">加入</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <span>想吃分數</span>
+          <div class="paws" id="wantPaws"></div>
+        </div>
+
+        <div class="field">
+          <span>想吃品項前三名 <small class="muted">到店直接點</small></span>
+          <ol class="top3">
+            <li><input name="item0" maxlength="30" placeholder="第一名" /></li>
+            <li><input name="item1" maxlength="30" placeholder="第二名" /></li>
+            <li><input name="item2" maxlength="30" placeholder="第三名" /></li>
+          </ol>
+          <div class="suggest hidden" id="suggestBox">
+            <small class="muted">截圖裡看到的品項，點一下填入：</small>
+            <div class="chips wrap" id="suggestChips"></div>
+          </div>
+        </div>
+
+        <label class="field">
+          <span>備註</span>
+          <textarea name="note" rows="2" maxlength="300" placeholder="營業時間、要訂位、誰推薦的…"></textarea>
+        </label>
+
+        <button class="primary" type="submit" id="btnSave">收進口袋</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- 店家詳情 -->
+  <section class="sheet hidden" id="sheetDetail" role="dialog" aria-modal="true">
+    <div class="sheet-handle"></div>
+    <div class="sheet-head">
+      <h2 id="dName"></h2>
+      <button class="icon-btn small" data-close aria-label="關閉"><svg viewBox="0 0 24 24"><use href="#i-x" /></svg></button>
+    </div>
+    <div class="sheet-body" id="detailBody"></div>
+    <input type="file" accept="image/*" multiple id="memoryInput" hidden />
+  </section>
+
+  <!-- 設定 -->
+  <section class="sheet hidden" id="sheetSettings" role="dialog" aria-modal="true" aria-labelledby="setTitle">
+    <div class="sheet-handle"></div>
+    <div class="sheet-head">
+      <h2 id="setTitle">設定</h2>
+      <button class="icon-btn small" data-close aria-label="關閉"><svg viewBox="0 0 24 24"><use href="#i-x" /></svg></button>
+    </div>
+    <div class="sheet-body">
+      <div class="card-block">
+        <h3>家裡的貓</h3>
+        <p class="muted small">幫四隻貓取名字，主題按鈕和提示都會用這個名字。</p>
+        <div class="cat-names" id="catNames"></div>
+      </div>
+
+      <div class="card-block">
+        <h3>截圖解析（Claude AI）</h3>
+        <p class="muted small">金鑰只存在這支手機的瀏覽器裡。可到 console.anthropic.com 申請。</p>
+        <label class="field">
+          <span>Claude API Key</span>
+          <input type="password" id="apiKey" placeholder="sk-ant-..." autocomplete="off" />
+        </label>
+        <label class="field">
+          <span>模型</span>
+          <select id="modelSel">
+            <option value="claude-opus-5-5">Claude Opus 5.5（最準）</option>
+            <option value="claude-sonnet-5-5">Claude Sonnet 5.5（平衡）</option>
+            <option value="claude-haiku-5-5">Claude Haiku 5.5（最省）</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="card-block">
+        <h3>靠近提醒</h3>
+        <p class="muted small">App 開著（或剛切到背景）時，會持續比對你和口袋名單的距離。網頁版無法在完全關閉時追蹤位置。</p>
+        <label class="field">
+          <span>提醒範圍：<b id="radiusVal">2</b> 公里</span>
+          <input type="range" id="radius" min="0.5" max="5" step="0.5" value="2" />
+        </label>
+        <div class="row">
+          <button class="secondary" id="btnNotify">開啟通知權限</button>
+          <button class="secondary" id="btnTestNotify">測試通知</button>
+        </div>
+        <p class="muted small" id="notifyState"></p>
+      </div>
+
+      <div class="card-block">
+        <h3>備份</h3>
+        <p class="muted small">資料和美食回憶照片都存在這支手機上。換手機前記得先匯出。</p>
+        <div class="row">
+          <button class="secondary" id="btnExport">匯出備份</button>
+          <label class="secondary as-btn">匯入備份<input type="file" id="importFile" accept="application/json" hidden /></label>
+        </div>
+      </div>
+
+      <button class="primary" id="btnSaveSettings">儲存設定</button>
+      <p class="muted small center">喵食口袋 v1.1 ・ 地圖資料 © OpenStreetMap</p>
+    </div>
+  </section>
+
+  <!-- 點餐小抄（全螢幕） -->
+  <section class="overlay order-card hidden" id="orderCard" role="dialog" aria-modal="true">
+    <button class="icon-btn" data-close-overlay aria-label="關閉"><svg viewBox="0 0 24 24"><use href="#i-x" /></svg></button>
+    <div class="order-inner" id="orderInner"></div>
+  </section>
+
+  <!-- 照片檢視 -->
+  <section class="overlay viewer hidden" id="viewer" role="dialog" aria-modal="true">
+    <button class="icon-btn" data-close-overlay aria-label="關閉"><svg viewBox="0 0 24 24"><use href="#i-x" /></svg></button>
+    <img id="viewerImg" alt="美食回憶" />
+    <div class="viewer-bar">
+      <span id="viewerDate"></span>
+      <button class="chip-btn light" id="btnDelPhoto">刪除這張</button>
+    </div>
+  </section>
+
+  <div class="toast hidden" id="toast" role="status"></div>
+
+  <!-- ===== SVG 圖示 ===== -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-gear" viewBox="0 0 24 24">
+        <path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/>
+      </symbol>
+      <symbol id="i-locate" viewBox="0 0 24 24">
+        <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></g>
+      </symbol>
+      <symbol id="i-expand" viewBox="0 0 24 24">
+        <path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>
+      </symbol>
+      <symbol id="i-x" viewBox="0 0 24 24">
+        <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="app.js"></script>
+</body>
+</html>
