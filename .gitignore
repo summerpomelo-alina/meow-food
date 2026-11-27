@@ -1,8 +1,8 @@
 # 原始插畫（App 用的是 assets/cats/ 裡縮小過的版本）
-cats/
+/cats/
 
 # 本機開發設定
-.claude/
+/.claude/
 
 # 系統檔
 Thumbs.db
