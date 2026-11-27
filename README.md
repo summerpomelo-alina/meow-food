@@ -3,6 +3,21 @@
 截圖就能收藏的貓咪美食口袋名單。看到 IG／廣告上的好店 → 截圖上傳 → AI 讀出店名、地址、分類 → 存進口袋。
 靠近口袋名單（預設方圓 2 公里）時，會提醒你「現在離這家口袋名單很近，可以進去吃」。
 
+**線上版：https://summerpomelo-alina.github.io/meow-food/**
+（iPhone 用 Safari 開啟 → 分享 → 加入主畫面）
+
+### 之後要更新 App
+
+改完檔案後，把 `sw.js` 第一行的 `meowfood-v3` 數字加 1，然後：
+
+```powershell
+git add -A
+git commit -m "說明這次改了什麼"
+git push
+```
+
+約 1 分鐘後網站就會更新；手機上的 App 關掉再打開一次就會換成新版。
+
 ## 功能
 
 | 功能 | 說明 |
