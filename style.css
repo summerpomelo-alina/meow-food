@@ -38,6 +38,7 @@
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; }
+html { overflow-x: hidden; overflow-x: clip; }
 body {
   font-family: var(--sans);
   font-weight: 400;
@@ -178,6 +179,10 @@ main { max-width: 720px; margin: 0 auto; padding: 14px 16px 0; }
   margin-left: auto; border: 1px solid var(--line); border-radius: 999px; background: var(--paper);
   padding: 6px 12px; font-size: .88rem;
 }
+.chip-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.chip-row .row-label { flex: none; font-family: var(--serif); font-weight: 700; font-size: .8rem; color: var(--ink-soft); padding-top: 6px; }
+.chip-row .chips { flex: 1; min-width: 0; }
+.chip-row + .chip-row .chips { padding-top: 4px; }
 .chips { display: flex; gap: 8px; overflow-x: auto; padding: 10px 0 4px; scrollbar-width: none; }
 .chips::-webkit-scrollbar { display: none; }
 .chips.wrap { flex-wrap: wrap; overflow: visible; padding-top: 4px; }
@@ -195,9 +200,9 @@ main { max-width: 720px; margin: 0 auto; padding: 14px 16px 0; }
 .chip-btn.light { border-color: #fff; color: #fff; }
 
 /* ----- 清單卡片 ----- */
-.list { display: grid; gap: 10px; margin-top: 8px; }
+.list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-top: 8px; }
 .card {
-  display: flex; gap: 12px; align-items: stretch; width: 100%; text-align: left;
+  display: flex; gap: 12px; align-items: stretch; width: 100%; min-width: 0; text-align: left;
   background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius);
   padding: 10px; box-shadow: var(--shadow); cursor: pointer; transition: transform .15s;
 }
@@ -239,29 +244,32 @@ main { max-width: 720px; margin: 0 auto; padding: 14px 16px 0; }
 .fab:active { transform: scale(.96); }
 
 /* ----- 抽屜 ----- */
-.sheet-backdrop { position: fixed; inset: 0; background: rgba(50, 40, 30, .35); z-index: 900; animation: fade .2s; }
+.sheet-backdrop { position: fixed; inset: 0; background: rgba(50, 40, 30, .35); z-index: 900; animation: fade .2s; transition: opacity .22s; }
 @keyframes fade { from { opacity: 0; } }
 .sheet {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 1000;
   max-width: 720px; margin: 0 auto; max-height: 92vh; display: flex; flex-direction: column;
   background: var(--bg); border-radius: 18px 18px 0 0; box-shadow: 0 -8px 30px rgba(0,0,0,.15);
+  touch-action: pan-y;
   animation: up .25s ease-out;
 }
 @keyframes up { from { transform: translateY(40px); opacity: 0; } }
-.sheet-handle { width: 40px; height: 4px; border-radius: 9px; background: var(--line); margin: 8px auto 0; }
-.sheet-head { display: flex; justify-content: space-between; align-items: center; padding: 8px 16px 8px; gap: 10px; border-bottom: 1px solid var(--line); }
+.sheet-handle { padding: 10px 0 6px; cursor: grab; touch-action: none; }
+.sheet-handle::before { content: ""; display: block; width: 40px; height: 5px; border-radius: 9px; background: var(--ink-soft); opacity: .35; margin: 0 auto; }
+.sheet.dragging { transition: none !important; }
+.sheet.settling { transition: transform .22s ease-out; }
+.sheet-head { display: flex; justify-content: space-between; align-items: center; padding: 2px 16px 10px; gap: 10px; border-bottom: 1px solid var(--line); }
 .sheet-head h2 { margin: 0; font-size: 1.15rem; }
-.sheet-body { overflow-y: auto; padding: 12px 16px calc(24px + var(--safe-b)); -webkit-overflow-scrolling: touch; }
+.sheet-body { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 12px 16px calc(24px + var(--safe-b)); -webkit-overflow-scrolling: touch; }
 
 /* 上傳區 */
 .drop {
   display: block; position: relative; border: 1px dashed var(--ink-soft); border-radius: var(--radius); background: var(--paper);
-  min-height: 130px; cursor: pointer; overflow: hidden; text-align: center;
+  min-height: 110px; cursor: pointer; overflow: hidden; text-align: center;
 }
 .drop-inner { padding: 18px 12px; display: grid; justify-items: center; gap: 6px; }
 .drop-inner b { font-family: var(--serif); }
-.drop.has-img .drop-inner { display: none; }
-.drop img { width: 100%; max-height: 260px; object-fit: contain; background: #2e2a26; display: block; }
+.drop.loaded { border-style: solid; border-color: var(--accent); }
 .ai-status {
   margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--paper); border: 1px solid var(--line);
   display: flex; align-items: center; gap: 10px; font-size: .88rem;
@@ -282,13 +290,14 @@ main { max-width: 720px; margin: 0 auto; padding: 14px 16px 0; }
 .field input:focus, .field textarea:focus, .top3 input:focus, .inline-add input:focus, .note-area:focus { border-color: var(--accent); }
 .field input[type=range] { padding: 0; border: none; accent-color: var(--accent); background: none; }
 .inline-add { display: flex; gap: 8px; margin-top: 8px; align-items: center; }
+.inline-add input, .top3 input { flex: 1; min-width: 0; }
 .top3 { margin: 0; padding: 0; list-style: none; counter-reset: n; display: grid; gap: 8px; }
 .top3 li { display: flex; align-items: center; gap: 10px; counter-increment: n; }
 .top3 li::before { content: counter(n); flex: none; width: 20px; font-family: var(--serif); font-weight: 700; color: var(--accent); font-size: 1.1rem; text-align: center; }
 .suggest { margin-top: 8px; }
 
 /* 貓掌評分（用目前主題貓咪的掌） */
-.paws { display: flex; gap: 4px; align-items: center; }
+.paws { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .paw {
   width: 38px; height: 44px; border: none; padding: 0; cursor: pointer;
   background: var(--paw) center / contain no-repeat; mix-blend-mode: multiply;
@@ -318,7 +327,6 @@ main { max-width: 720px; margin: 0 auto; padding: 14px 16px 0; }
 .cat-names input { min-width: 0; width: 100%; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); padding: 8px 10px; font-size: 16px; }
 
 /* 詳情 */
-.d-hero { width: 100%; max-height: 200px; object-fit: cover; border-radius: 10px; }
 .d-addr { margin-top: 10px; font-size: .9rem; color: var(--ink-soft); }
 .d-section { margin-top: 22px; }
 .d-section h4 { margin: 0 0 8px; font-size: .98rem; display: flex; align-items: baseline; gap: 8px; }

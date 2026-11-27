@@ -78,7 +78,8 @@
         <option value="new">最新加入</option>
       </select>
     </section>
-    <div class="chips" id="catFilter"></div>
+    <div class="chip-row"><span class="row-label">類型</span><div class="chips" id="catFilter"></div></div>
+    <div class="chip-row"><span class="row-label">縣市</span><div class="chips" id="cityFilter"></div></div>
 
     <!-- ===== 清單 ===== -->
     <section class="list" id="list"></section>
@@ -102,19 +103,17 @@
 
   <!-- 新增 / 編輯 -->
   <section class="sheet hidden" id="sheetEdit" role="dialog" aria-modal="true" aria-labelledby="editTitle">
-    <div class="sheet-handle"></div>
+    <div class="sheet-handle" aria-hidden="true"></div>
     <div class="sheet-head">
       <h2 id="editTitle">新增口袋名單</h2>
-      <button class="icon-btn small" data-close aria-label="關閉"><svg viewBox="0 0 24 24"><use href="#i-x" /></svg></button>
     </div>
     <div class="sheet-body">
       <label class="drop" id="drop">
         <input type="file" accept="image/*" id="fileInput" hidden />
-        <img id="shotPreview" class="hidden" alt="截圖預覽" />
         <div class="drop-inner" id="dropInner">
           <div class="avatar head lg" aria-hidden="true"></div>
-          <b>上傳 IG／廣告截圖</b>
-          <span class="muted small">AI 會讀出店名與地址</span>
+          <b id="dropTitle">上傳 IG／廣告截圖</b>
+          <span class="muted small" id="dropHint">AI 會讀出店名與地址，圖片不會存下來</span>
         </div>
       </label>
       <div class="ai-status hidden" id="aiStatus"></div>
@@ -168,10 +167,9 @@
 
   <!-- 店家詳情 -->
   <section class="sheet hidden" id="sheetDetail" role="dialog" aria-modal="true">
-    <div class="sheet-handle"></div>
+    <div class="sheet-handle" aria-hidden="true"></div>
     <div class="sheet-head">
       <h2 id="dName"></h2>
-      <button class="icon-btn small" data-close aria-label="關閉"><svg viewBox="0 0 24 24"><use href="#i-x" /></svg></button>
     </div>
     <div class="sheet-body" id="detailBody"></div>
     <input type="file" accept="image/*" multiple id="memoryInput" hidden />
@@ -179,10 +177,9 @@
 
   <!-- 設定 -->
   <section class="sheet hidden" id="sheetSettings" role="dialog" aria-modal="true" aria-labelledby="setTitle">
-    <div class="sheet-handle"></div>
+    <div class="sheet-handle" aria-hidden="true"></div>
     <div class="sheet-head">
       <h2 id="setTitle">設定</h2>
-      <button class="icon-btn small" data-close aria-label="關閉"><svg viewBox="0 0 24 24"><use href="#i-x" /></svg></button>
     </div>
     <div class="sheet-body">
       <div class="card-block">
@@ -232,7 +229,7 @@
       </div>
 
       <button class="primary" id="btnSaveSettings">儲存設定</button>
-      <p class="muted small center">喵食口袋 v1.1 ・ 地圖資料 © OpenStreetMap</p>
+      <p class="muted small center">喵食口袋 v1.2 ・ 地圖資料 © OpenStreetMap</p>
     </div>
   </section>
 

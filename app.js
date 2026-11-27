@@ -16,6 +16,11 @@ const THEMES = [
   { id: 'c3', name: '招招', meta: '#E2DDD6' },  // 藍眼重點色
   { id: 'c4', name: '木木', meta: '#DDD5C5' },  // 棕虎斑
 ];
+// 縣市篩選：依北到南排序；舊制縣名對應到現在的直轄市
+const CITIES = ['台北市', '新北市', '基隆市', '桃園市', '新竹市', '新竹縣', '苗栗縣', '台中市', '彰化縣', '南投縣', '雲林縣',
+  '嘉義市', '嘉義縣', '台南市', '高雄市', '屏東縣', '宜蘭縣', '花蓮縣', '台東縣', '澎湖縣', '金門縣', '連江縣'];
+const OLD_COUNTIES = { 台北縣: '新北市', 桃園縣: '桃園市', 台中縣: '台中市', 台南縣: '台南市', 高雄縣: '高雄市' };
+const CITY_OTHER = '其他地區', CITY_NONE = '未填地址';
 const OLD_PLACEHOLDER_NAMES = ['奶茶橘', '賓士', '藍眼', '虎斑'];
 const WANT_LABELS = ['有點好奇', '想吃看看', '蠻想吃的', '非常想吃', '現在就想去'];
 const RATE_LABELS = ['普通', '還可以', '不錯', '很好吃', '念念不忘'];
@@ -52,6 +57,9 @@ function saveJSON(key, val) {
 }
 
 let places = loadJSON(STORE_KEY, []);
+// v1.2 起不再保存上傳的截圖（解析度低、只用來帶入資料），清掉舊資料省空間
+const stripShots = arr => { let n = 0; for (const p of arr) if (p && 'thumb' in p) { delete p.thumb; n++; } return n; };
+if (stripShots(places)) try { localStorage.setItem(STORE_KEY, JSON.stringify(places)); } catch {}
 let settings = Object.assign(
   { apiKey: '', model: 'claude-opus-5-5', radiusKm: 2, theme: 'c1', catNames: THEMES.map(t => t.name) },
   loadJSON(SET_KEY, {}));
@@ -117,7 +125,7 @@ async function deletePhotoRecords(ids = []) {
 let me = null;                 // 目前位置 {lat, lng, acc}
 let lastRenderPos = null;
 let watchId = null;
-let filter = { status: 'all', cat: '全部', sort: 'distance' };
+let filter = { status: 'all', cat: '全部', city: '全部', sort: 'distance' };
 let draft = null;              // 編輯中的資料
 let openDetailId = null;
 let viewing = null;            // 照片檢視 {placeId, photoId}
@@ -425,10 +433,23 @@ function allCategories() {
   return [...new Set([...CATS, ...used])];
 }
 
+function cityOf(p) {
+  const a = (p.address || '').replace(/臺/g, '台').replace(/\s+/g, '');
+  if (!a) return CITY_NONE;
+  let best = null, at = Infinity;
+  for (const [name, city] of [...CITIES.map(c => [c, c]), ...Object.entries(OLD_COUNTIES)]) {
+    const i = a.indexOf(name);
+    if (i >= 0 && i < at) { at = i; best = city; }
+  }
+  return best || CITY_OTHER;
+}
+const CITY_ORDER = [...CITIES, CITY_OTHER, CITY_NONE];
+
 function visiblePlaces() {
   return places.filter(p =>
     (filter.status === 'all' || (filter.status === 'done') === !!p.visited) &&
-    (filter.cat === '全部' || p.category === filter.cat));
+    (filter.cat === '全部' || p.category === filter.cat) &&
+    (filter.city === '全部' || cityOf(p) === filter.city));
 }
 
 function sortPlaces(arr) {
@@ -445,12 +466,27 @@ function sortPlaces(arr) {
 function renderCatFilter() {
   const used = [...new Set(places.map(p => p.category).filter(Boolean))];
   const el = $('#catFilter');
+  el.parentElement.classList.toggle('hidden', !used.length);
   if (!used.length) { el.innerHTML = ''; return; }
   if (filter.cat !== '全部' && !used.includes(filter.cat)) filter.cat = '全部';
   const ordered = allCategories().filter(c => used.includes(c));
   el.innerHTML = ['全部', ...ordered].map(c => {
     const n = c === '全部' ? places.length : places.filter(p => p.category === c).length;
     return `<button class="chip ${filter.cat === c ? 'active' : ''}" data-cat="${esc(c)}">${esc(c)}<span class="n">${n}</span></button>`;
+  }).join('');
+}
+
+function renderCityFilter() {
+  const el = $('#cityFilter');
+  const counts = new Map();
+  for (const p of places) { const c = cityOf(p); counts.set(c, (counts.get(c) || 0) + 1); }
+  el.parentElement.classList.toggle('hidden', !places.length);
+  if (!places.length) { el.innerHTML = ''; return; }
+  if (filter.city !== '全部' && !counts.has(filter.city)) filter.city = '全部';
+  const ordered = CITY_ORDER.filter(c => counts.has(c));
+  el.innerHTML = ['全部', ...ordered].map(c => {
+    const n = c === '全部' ? places.length : counts.get(c);
+    return `<button class="chip ${filter.city === c ? 'active' : ''}" data-city="${esc(c)}">${esc(c)}<span class="n">${n}</span></button>`;
   }).join('');
 }
 
@@ -472,7 +508,7 @@ function renderList() {
     const memId = p.visited && p.photos?.[0];
     const thumb = memId
       ? `<img class="thumb" data-pid="${memId}" alt="">`
-      : p.thumb ? `<img class="thumb" src="${p.thumb}" alt="">` : `<div class="thumb">${esc(catChar(p.category))}</div>`;
+      : `<div class="thumb">${esc(catChar(p.category))}</div>`;
     const items = (p.items || []).filter(Boolean);
     return `<button class="card ${nearIds.has(p.id) ? 'near' : ''}" data-open="${p.id}">
       ${thumb}
@@ -494,6 +530,7 @@ function renderList() {
 
 function renderAll() {
   renderCatFilter();
+  renderCityFilter();
   renderList();
   renderMarkers();
   renderNearbyBanner(nearbyList());
@@ -509,11 +546,60 @@ function openSheet(id) {
   document.body.style.overflow = 'hidden';
 }
 function closeSheets() {
-  $$('.sheet').forEach(s => s.classList.add('hidden'));
+  $$('.sheet').forEach(s => { s.classList.add('hidden'); s.classList.remove('dragging', 'settling'); s.style.transform = ''; });
   $('#backdrop').classList.add('hidden');
+  $('#backdrop').style.opacity = '';
   document.body.style.overflow = '';
   openDetailId = null;
 }
+/* ---------- 下滑關閉抽屜 ----------
+   從頂部把手／標題往下拖一定能關；內容已捲到最上面時，從內容往下拖也能關。
+   新增表單只接受從把手／標題拖，避免填到一半誤滑掉。 */
+function dismissSheet(sheet) {
+  sheet.classList.remove('dragging');
+  sheet.classList.add('settling');
+  sheet.style.transform = 'translateY(100%)';
+  $('#backdrop').style.opacity = '0';
+  setTimeout(() => { draft = null; closeSheets(); }, 220);
+}
+function enableSwipeToClose(sheet, { fromBody = true } = {}) {
+  const body = $('.sheet-body', sheet);
+  const backdrop = $('#backdrop');
+  let y0 = 0, t0 = 0, dy = 0, state = null; // null | 'maybe' | 'drag'
+  sheet.addEventListener('touchstart', e => {
+    state = null;
+    if (e.touches.length !== 1) return;
+    const inBody = body.contains(e.target);
+    if (inBody && (!fromBody || body.scrollTop > 0 || e.target.closest('textarea, input[type=range]'))) return;
+    y0 = e.touches[0].clientY; t0 = e.timeStamp; dy = 0; state = 'maybe';
+  }, { passive: true });
+  sheet.addEventListener('touchmove', e => {
+    if (!state) return;
+    dy = e.touches[0].clientY - y0;
+    if (state === 'maybe') {
+      if (dy > 8) { state = 'drag'; sheet.classList.add('dragging'); }
+      else if (dy < -8) { state = null; return; } // 往上＝正常捲動
+      else return;
+    }
+    if (e.cancelable) e.preventDefault();
+    const d = Math.max(0, dy);
+    sheet.style.transform = `translateY(${d}px)`;
+    backdrop.style.opacity = String(Math.max(0.15, 1 - d / Math.max(1, sheet.offsetHeight)));
+  }, { passive: false });
+  const end = e => {
+    if (state !== 'drag') { state = null; return; }
+    state = null;
+    const speed = dy / Math.max(1, e.timeStamp - t0); // px/ms
+    if (dy > Math.min(140, sheet.offsetHeight * 0.25) || (dy > 40 && speed > 0.5)) return dismissSheet(sheet);
+    sheet.classList.remove('dragging');
+    sheet.classList.add('settling');
+    sheet.style.transform = ''; backdrop.style.opacity = '';
+    setTimeout(() => sheet.classList.remove('settling'), 240);
+  };
+  sheet.addEventListener('touchend', end);
+  sheet.addEventListener('touchcancel', end);
+}
+
 const closeOverlays = () => { $$('.overlay').forEach(o => o.classList.add('hidden')); viewing = null; };
 
 /* ---------- 貓掌評分元件（掌的圖案跟著主題貓） ---------- */
@@ -535,8 +621,8 @@ function mountPaws(el, value, labels, onChange) {
 /* ---------- 新增 / 編輯 ---------- */
 function openEdit(p = null) {
   draft = p
-    ? { id: p.id, category: p.category, want: p.want || 0, thumb: p.thumb || null, suggestions: [] }
-    : { id: null, category: null, want: 0, thumb: null, suggestions: [] };
+    ? { id: p.id, category: p.category, want: p.want || 0, suggestions: [] }
+    : { id: null, category: null, want: 0, suggestions: [] };
   const f = $('#editForm');
   f.reset();
   $('#editTitle').textContent = p ? '編輯店家' : '新增口袋名單';
@@ -544,7 +630,7 @@ function openEdit(p = null) {
     f.elements.name.value = p.name || ''; f.elements.address.value = p.address || ''; f.elements.note.value = p.note || '';
     (p.items || []).forEach((it, i) => { if (f.elements['item' + i]) f.elements['item' + i].value = it || ''; });
   }
-  setPreview(draft.thumb);
+  setDropState(false);
   $('#aiStatus').className = 'ai-status hidden';
   $('#suggestBox').classList.add('hidden');
   renderCatPicker();
@@ -552,10 +638,11 @@ function openEdit(p = null) {
   openSheet('sheetEdit');
 }
 
-function setPreview(src) {
-  const img = $('#shotPreview');
-  if (src) { img.src = src; img.classList.remove('hidden'); $('#drop').classList.add('has-img'); }
-  else { img.removeAttribute('src'); img.classList.add('hidden'); $('#drop').classList.remove('has-img'); }
+// 截圖只拿來解析，不顯示也不保存
+function setDropState(loaded) {
+  $('#drop').classList.toggle('loaded', loaded);
+  $('#dropTitle').textContent = loaded ? '截圖已讀取' : '上傳 IG／廣告截圖';
+  $('#dropHint').textContent = loaded ? '點這裡可以換一張' : 'AI 會讀出店名與地址，圖片不會存下來';
 }
 
 function renderCatPicker() {
@@ -576,8 +663,7 @@ async function handleImageFile(file) {
   if (!draft) openEdit();
   let img;
   try { img = await loadImage(file); } catch (e) { return toast(e.message); }
-  draft.thumb = resizeTo(img, 360, 0.6);
-  setPreview(resizeTo(img, 900, 0.8));
+  setDropState(true);
 
   if (!settings.apiKey) {
     setAiStatus('err', '還沒設定 Claude API Key，請先手動填寫；到右上角設定後就能自動解析。');
@@ -627,7 +713,8 @@ function saveEdit(e) {
     p = { id: uid(), createdAt: Date.now(), visited: false, rating: 0, review: '', got: [false, false, false], photos: [] };
     places.unshift(p);
   }
-  Object.assign(p, { name, address, items, note: f.elements.note.value.trim(), category: draft.category || '其他', want: draft.want, thumb: draft.thumb });
+  Object.assign(p, { name, address, items, note: f.elements.note.value.trim(), category: draft.category || '其他', want: draft.want });
+  delete p.thumb;
   if (addrChanged) { delete p.lat; delete p.lng; }
   savePlaces();
   draft = null;
@@ -653,8 +740,7 @@ function renderDetail(p) {
   p.photos = p.photos || [];
   const body = $('#detailBody');
   body.innerHTML = `
-    ${p.thumb ? `<img class="d-hero" src="${p.thumb}" alt="截圖">` : ''}
-    <div class="card-meta" style="margin-top:10px">
+    <div class="card-meta">
       <span class="tag">${esc(p.category || '其他')}</span>
       ${p.visited ? '<span class="tag done">去過</span>' : '<span class="tag outline">想去</span>'}
       ${d ? `<span class="dist">距離 ${d}</span>` : ''}
@@ -838,6 +924,7 @@ async function importData(file) {
     }
     const byId = new Map(places.map(p => [p.id, p]));
     let added = 0;
+    stripShots(incoming);
     for (const p of incoming) { if (p && p.id && p.name) { if (!byId.has(p.id)) added++; byId.set(p.id, p); } }
     places = [...byId.values()];
     savePlaces(); renderAll(); toast(`匯入完成，新增 ${added} 家`);
@@ -862,7 +949,9 @@ function bindEvents() {
   $('#btnLocate').onclick = startWatch;
   $('#btnFitAll').onclick = fitAll;
   $('#backdrop').onclick = () => { draft = null; closeSheets(); };
-  $$('[data-close]').forEach(b => b.onclick = () => { draft = null; closeSheets(); });
+  enableSwipeToClose($('#sheetEdit'), { fromBody: false });
+  enableSwipeToClose($('#sheetDetail'));
+  enableSwipeToClose($('#sheetSettings'));
   $$('[data-close-overlay]').forEach(b => b.onclick = closeOverlays);
   $('#btnDelPhoto').onclick = deleteViewingPhoto;
 
@@ -890,6 +979,10 @@ function bindEvents() {
   $('#catFilter').onclick = e => {
     const b = e.target.closest('[data-cat]'); if (!b) return;
     filter.cat = b.dataset.cat; renderAll();
+  };
+  $('#cityFilter').onclick = e => {
+    const b = e.target.closest('[data-city]'); if (!b) return;
+    filter.city = b.dataset.city; renderAll();
   };
 
   // 新增表單
