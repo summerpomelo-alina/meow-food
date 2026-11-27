@@ -380,32 +380,65 @@ const resizeTo = (img, maxSide, q) => drawScaled(img, maxSide).toDataURL('image/
 const resizeBlob = (img, maxSide, q) => new Promise(r => drawScaled(img, maxSide).toBlob(r, 'image/jpeg', q));
 
 /* ---------- 地址 → 座標（OpenStreetMap Nominatim） ---------- */
+// 台灣本島＋澎湖、金門、馬祖
+const inTaiwan = ({ lat, lng }) => lat > 21.7 && lat < 26.5 && lng > 118 && lng < 122.2;
+const normTW = s => String(s || '').replace(/臺/g, '台').replace(/\s+/g, '');
+// 地址看起來是國外（日文假名、韓文、或明寫國外地名）才放寬到其他國家；其他一律只找台灣
+const OVERSEAS_RE = /[぀-ヿ가-힯]|日本|東京|大阪|京都|福岡|沖繩|北海道|[都道府]県|丁目|韓國|首爾|釜山|香港|澳門|新加坡|泰國|曼谷/;
+const isOverseas = p => OVERSEAS_RE.test(p.address || '');
+function twCityOf(p) { const c = cityOf(p); return CITIES.includes(c) ? c : null; }
+
 function addressCandidates(p) {
-  const out = [];
-  const a = (p.address || '').replace(/\s+/g, '');
+  const out = []; // [查詢字串, 是否只是約略位置]
+  const a = normTW(p.address);
+  const city = twCityOf(p);
   if (a) {
-    out.push(a);
+    out.push([a, false]);
     const noFloor = a.replace(/(\d+|[一二三四五六七八九十]+)(樓|F|f)(之\d+)?.*$/, '').replace(/[、,，].*$/, '');
-    if (noFloor !== a) out.push(noFloor);
+    if (noFloor !== a) out.push([noFloor, false]);
+    const noNum = noFloor.replace(/\d+(之\d+)?號.*$/, '');
+    if (noNum !== noFloor) out.push([noNum, true]);
     const road = a.match(/^(.*?(路|街|大道)([一二三四五六七八九十]+段)?)/);
-    if (road) out.push(road[1]);
+    if (road) out.push([road[1], true]);
+    const dist = a.match(/^(\d*)(.*?[市縣].*?[區鄉鎮市])/);
+    if (dist) out.push([dist[2], true]);
   }
-  if (p.name) out.push(p.name);
-  return [...new Set(out)];
+  if (p.name) out.push([city ? `${city} ${p.name}` : p.name, true]);
+  const seen = new Set();
+  return out.map(([q, approx]) => [q.replace(/^\d{3,6}/, ''), approx]).filter(([q]) => q && !seen.has(q) && seen.add(q));
 }
+
+// 結果要合理：台灣地址必須落在台灣，而且在同一個縣市
+function plausible(p, hit) {
+  const pt = { lat: +hit.lat, lng: +hit.lon };
+  if (isOverseas(p)) return true;
+  if (!inTaiwan(pt)) return false;
+  const city = twCityOf(p);
+  if (!city) return true;
+  const where = normTW(hit.display_name);
+  const olds = Object.entries(OLD_COUNTIES).filter(([, c]) => c === city).map(([o]) => o);
+  return [city, ...olds].some(c => where.includes(c));
+}
+
 async function geocode(p) {
-  for (const q of addressCandidates(p)) {
+  const cc = isOverseas(p) ? 'tw,jp,kr,hk,mo,sg,th' : 'tw';
+  for (const [q, approx] of addressCandidates(p)) {
     try {
-      const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=zh-TW&countrycodes=tw,jp,kr,hk,mo,sg,th&q=${encodeURIComponent(q)}`;
+      const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&accept-language=zh-TW&countrycodes=${cc}&q=${encodeURIComponent(q)}`;
       const r = await fetch(url, { headers: { Accept: 'application/json' } });
       if (r.ok) {
-        const j = await r.json();
-        if (j[0]) return { lat: +j[0].lat, lng: +j[0].lon, approx: q !== (p.address || '').replace(/\s+/g, '') };
+        const hit = (await r.json()).find(h => plausible(p, h));
+        if (hit) return { lat: +hit.lat, lng: +hit.lon, approx };
       }
     } catch (e) { console.warn('geocode', e); }
     await sleep(1100); // Nominatim 每秒最多 1 次
   }
   return null;
+}
+
+// 舊版可能把台灣的店定位到國外（例如只用店名搜尋時找到日本同名店），找出來重新定位
+function needsRelocate(p) {
+  return hasLoc(p) && !isOverseas(p) && !inTaiwan(p);
 }
 
 async function locatePlace(p, { silent = false } = {}) {
@@ -422,6 +455,7 @@ async function locatePlace(p, { silent = false } = {}) {
   } else if (!silent) {
     toast(`找不到「${cur.name}」的位置，可以編輯地址寫完整一點再試`, 4500);
   }
+  if (!g) { cur.geoTried = true; savePlaces(); }
   if (openDetailId === cur.id) renderDetail(cur);
 }
 
@@ -508,7 +542,7 @@ function renderList() {
     const memId = p.visited && p.photos?.[0];
     const thumb = memId
       ? `<img class="thumb" data-pid="${memId}" alt="">`
-      : `<div class="thumb">${esc(catChar(p.category))}</div>`;
+      : `<div class="thumb art">${window.foodArt ? foodArt(p.category) : esc(catChar(p.category))}</div>`;
     const items = (p.items || []).filter(Boolean);
     return `<button class="card ${nearIds.has(p.id) ? 'near' : ''}" data-open="${p.id}">
       ${thumb}
@@ -746,10 +780,12 @@ function renderDetail(p) {
       ${d ? `<span class="dist">距離 ${d}</span>` : ''}
     </div>
     <div class="d-addr">${esc(p.address || '沒有地址')}
-      ${!hasLoc(p) ? '<br><small class="danger">還沒有地圖位置（可以編輯地址寫完整一點）</small>' : ''}</div>
+      ${!hasLoc(p) ? '<br><small class="danger">還沒有地圖位置（可以編輯地址寫完整一點）</small>'
+        : p.geoSource === 'approx' ? '<br><small>地圖位置是約略的（找不到門牌，用路名或店名估的）</small>' : ''}</div>
     <div class="row">
       <a class="secondary" href="https://www.google.com/maps/search/?api=1&query=${mapsQ}" target="_blank" rel="noopener">導航</a>
       ${hasLoc(p) ? `<button class="secondary" data-act="show">地圖上看</button>` : ''}
+      <button class="secondary" data-act="relocate">${hasLoc(p) ? '重新定位' : '找位置'}</button>
     </div>
 
     <div class="d-section">
@@ -808,6 +844,7 @@ function renderDetail(p) {
     const act = e.target.closest('[data-act]')?.dataset.act; if (!act) return;
     if (act === 'show') { closeSheets(); window.scrollTo({ top: 0, behavior: 'smooth' }); map?.setView([p.lat, p.lng], 17); markerById.get(p.id)?.openPopup(); }
     if (act === 'order') openOrderCard(p);
+    if (act === 'relocate') { delete p.lat; delete p.lng; delete p.geoSource; savePlaces(); renderAll(); locatePlace(p); }
     if (act === 'visit') { p.visited = true; p.visitedAt = Date.now(); savePlaces(); renderAll(); renderDetail(p); toast('記得幫這家評分，也可以放幾張照片當回憶'); }
     if (act === 'unvisit') { p.visited = false; savePlaces(); renderAll(); renderDetail(p); }
     if (act === 'addPhoto') { $('#memoryInput').click(); }
@@ -1070,7 +1107,10 @@ async function boot() {
   if (id) openDetail(id);
 
   // 補定位：之前沒找到座標的店家
-  const missing = places.filter(p => !hasLoc(p) && p.address && !p.geoTried);
+  let fixed = 0;
+  for (const p of places) if (needsRelocate(p)) { delete p.lat; delete p.lng; delete p.geoSource; delete p.geoTried; fixed++; }
+  if (fixed) { savePlaces(); renderAll(); }
+  const missing = places.filter(p => !hasLoc(p) && (p.address || p.name) && !p.geoTried);
   for (const p of missing) { p.geoTried = true; await locatePlace(p, { silent: true }); }
   if (missing.length) savePlaces();
 

@@ -1,10 +1,11 @@
 /* 喵食口袋 Service Worker：離線快取 + 通知點擊 */
-const CACHE = 'meowfood-v4'; // 每次發布新版就把數字加 1，手機才會更新
+const CACHE = 'meowfood-v5'; // 每次發布新版就把數字加 1，手機才會更新
 const CAT_ART = ['c1', 'c2', 'c3', 'c4'].flatMap(c => ['head', 'body', 'paw'].map(k => `./assets/cats/${c}-${k}.jpg`));
 const SHELL = [
   './',
   './index.html',
   './style.css',
+  './food-art.js',
   './app.js',
   './manifest.webmanifest',
   './icons/favicon-64.png',
