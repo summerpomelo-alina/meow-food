@@ -37,6 +37,8 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const hasLoc = p => typeof p.lat === 'number' && typeof p.lng === 'number';
 const catChar = name => (name || '其').slice(0, 1);
+// 店家的所有分類（可複選）；第一個是主要分類，用在縮圖插畫和地圖標記
+const catsOf = p => Array.isArray(p.categories) && p.categories.length ? p.categories : [p.category || '其他'];
 const fmtDate = t => t ? new Date(t).toLocaleDateString('zh-TW', { year: 'numeric', month: 'long', day: 'numeric' }) : '';
 
 function distM(a, b) {
@@ -178,7 +180,7 @@ function renderMarkers() {
       iconSize: [34, 42], iconAnchor: [5, 40], popupAnchor: [12, -36],
     });
     const m = L.marker([p.lat, p.lng], { icon }).addTo(markerLayer);
-    m.bindPopup(`<b>${esc(p.name)}</b><br><small>${esc(p.category || '其他')}${p.visited ? '・去過' : ''}</small><br><button class="pop-btn" data-open="${p.id}">查看</button>`);
+    m.bindPopup(`<b>${esc(p.name)}</b><br><small>${esc(catsOf(p).join('・'))}${p.visited ? '・去過' : ''}</small><br><button class="pop-btn" data-open="${p.id}">查看</button>`);
     markerById.set(p.id, m);
   }
 }
@@ -463,7 +465,7 @@ async function locatePlace(p, { silent = false } = {}) {
    清單
    ========================================================= */
 function allCategories() {
-  const used = places.map(p => p.category).filter(Boolean);
+  const used = places.flatMap(catsOf);
   return [...new Set([...CATS, ...used])];
 }
 
@@ -482,7 +484,7 @@ const CITY_ORDER = [...CITIES, CITY_OTHER, CITY_NONE];
 function visiblePlaces() {
   return places.filter(p =>
     (filter.status === 'all' || (filter.status === 'done') === !!p.visited) &&
-    (!filter.cats.size || filter.cats.has(p.category || '其他')) &&
+    (!filter.cats.size || catsOf(p).some(c => filter.cats.has(c))) &&
     (filter.city === '全部' || cityOf(p) === filter.city));
 }
 
@@ -498,14 +500,14 @@ function sortPlaces(arr) {
 }
 
 function renderCatFilter() {
-  const used = [...new Set(places.map(p => p.category).filter(Boolean))];
+  const used = [...new Set(places.flatMap(catsOf))];
   const el = $('#catFilter');
   el.parentElement.classList.toggle('hidden', !used.length);
   if (!used.length) { el.innerHTML = ''; return; }
   for (const c of filter.cats) if (!used.includes(c)) filter.cats.delete(c);
   const ordered = allCategories().filter(c => used.includes(c));
   el.innerHTML = ['全部', ...ordered].map(c => {
-    const n = c === '全部' ? places.length : places.filter(p => p.category === c).length;
+    const n = c === '全部' ? places.length : places.filter(p => catsOf(p).includes(c)).length;
     const on = c === '全部' ? !filter.cats.size : filter.cats.has(c);
     return `<button class="chip ${on ? 'active' : ''}" data-cat="${esc(c)}" aria-pressed="${on}">${esc(c)}<span class="n">${n}</span></button>`;
   }).join('');
@@ -552,7 +554,7 @@ function renderList() {
         <div class="card-sub">${esc(p.address || '沒有地址')}</div>
         <div class="card-sub">${items.length ? esc(items.join('・')) : ''}</div>
         <div class="card-meta">
-          <span class="tag">${esc(p.category || '其他')}</span>
+          ${catsOf(p).map(c => `<span class="tag">${esc(c)}</span>`).join('')}
           ${p.visited ? '<span class="tag done">去過</span>' : ''}
           ${score}
           <span class="dist">${dist}</span>
@@ -660,8 +662,8 @@ function openEdit(p = null) {
   // cover：拜訪前的照片。已存的是 {id}，剛選的是 {full, thumb, url}（按「收進口袋」才真正存）
   const cover = p ? (p.cover || []).map(id => ({ id, y: coverY(p, id) })) : [];
   draft = p
-    ? { id: p.id, category: p.category, want: p.want || 0, suggestions: [], cover, busy: 0, aiBusy: false }
-    : { id: null, category: null, want: 0, suggestions: [], cover, busy: 0, aiBusy: false };
+    ? { id: p.id, categories: [...catsOf(p)], want: p.want || 0, suggestions: [], cover, busy: 0, aiBusy: false }
+    : { id: null, categories: [], want: 0, suggestions: [], cover, busy: 0, aiBusy: false };
   const f = $('#editForm');
   f.reset();
   $('#editTitle').textContent = p ? '編輯店家' : '新增口袋名單';
@@ -730,9 +732,9 @@ function setDropState(loaded) {
 
 function renderCatPicker() {
   const cats = allCategories();
-  if (draft.category && !cats.includes(draft.category)) cats.push(draft.category);
+  for (const c of draft.categories) if (!cats.includes(c)) cats.push(c);
   $('#catPicker').innerHTML = cats.map(c =>
-    `<button type="button" class="chip ${draft.category === c ? 'active' : ''}" data-pick="${esc(c)}">${esc(c)}</button>`).join('');
+    `<button type="button" class="chip ${draft.categories.includes(c) ? 'active' : ''}" data-pick="${esc(c)}" aria-pressed="${draft.categories.includes(c)}">${esc(c)}${draft.categories[0] === c && draft.categories.length > 1 ? '<span class="n">主</span>' : ''}</button>`).join('');
 }
 
 function setAiStatus(kind, html) {
@@ -763,7 +765,7 @@ async function handleImageFile(file) {
     const f = $('#editForm');
     if (r.name) f.elements.name.value = r.name + (r.branch ? ' ' + r.branch : '');
     if (r.address) f.elements.address.value = r.address;
-    if (r.category) { draft.category = r.category; renderCatPicker(); }
+    if (r.category && !draft.categories.includes(r.category)) { draft.categories.push(r.category); renderCatPicker(); }
     if (r.note && !f.elements.note.value) f.elements.note.value = r.note;
     draft.suggestions = (r.dishes || []).filter(Boolean).slice(0, 6);
     renderSuggestions();
@@ -817,7 +819,8 @@ async function saveEdit(e) {
     p = { id: placeId, createdAt: Date.now(), visited: false, rating: 0, review: '', got: [false, false, false], photos: [] };
     places.unshift(p);
   }
-  Object.assign(p, { name, address, items, note: f.elements.note.value.trim(), category: d.category || '其他', want: d.want, cover });
+  Object.assign(p, { name, address, items, note: f.elements.note.value.trim(), categories: d.categories.length ? [...d.categories] : ['其他'], want: d.want, cover });
+  p.category = p.categories[0];
   if (p.coverPos) for (const id of removed) delete p.coverPos[id];
   delete p.thumb;
   if (addrChanged) { delete p.lat; delete p.lng; }
@@ -899,7 +902,7 @@ function renderDetail(p, { coverAt = 0 } = {}) {
     ${coverHTML(p)}
     <h2 class="d-name" id="dName">${esc(p.name)}</h2>
     <div class="card-meta">
-      <span class="tag">${esc(p.category || '其他')}</span>
+      ${catsOf(p).map(c => `<span class="tag">${esc(c)}</span>`).join('')}
       ${p.visited ? '<span class="tag done">去過</span>' : '<span class="tag outline">想去</span>'}
       ${d ? `<span class="dist">距離 ${d}</span>` : ''}
     </div>
@@ -1306,11 +1309,14 @@ function bindEvents() {
   });
   $('#catPicker').onclick = e => {
     const b = e.target.closest('[data-pick]'); if (!b) return;
-    draft.category = draft.category === b.dataset.pick ? null : b.dataset.pick; renderCatPicker();
+    const c = b.dataset.pick, i = draft.categories.indexOf(c);
+    if (i >= 0) draft.categories.splice(i, 1); else draft.categories.push(c);
+    renderCatPicker();
   };
   $('#btnAddCat').onclick = () => {
     const v = $('#customCat').value.trim(); if (!v) return;
-    draft.category = v; $('#customCat').value = '';
+    if (!draft.categories.includes(v)) draft.categories.push(v);
+    $('#customCat').value = '';
     renderCatPicker();
   };
   $('#suggestChips').onclick = e => {
@@ -1407,7 +1413,7 @@ async function boot() {
 /* ---------- 自動更新 ----------
    iPhone 加到主畫面的 App 常常只是從背景叫回來、不會重新載入，所以：
    每次切回 App 都檢查有沒有新版；新版裝好就自動重新載入（正在看店家或填表單時，等離開 App 再載入）。 */
-const APP_VERSION = 'v1.8';
+const APP_VERSION = 'v1.9';
 let reloadPending = false;
 function reloadForUpdate() {
   const busy = draft || openDetailId || $$('.overlay').some(o => !o.classList.contains('hidden'));
