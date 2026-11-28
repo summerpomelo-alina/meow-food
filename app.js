@@ -539,7 +539,7 @@ function renderList() {
     const score = p.visited
       ? (p.rating ? `<span class="tag outline">評分 ${miniPaws(p.rating)}</span>` : `<span class="tag outline">待評分</span>`)
       : (p.want ? `<span class="tag outline">想吃 ${miniPaws(p.want)}</span>` : '');
-    const memId = p.visited && p.photos?.[0];
+    const memId = (p.visited && p.photos?.[0]) || p.cover?.[0];
     const thumb = memId
       ? `<img class="thumb" data-pid="${memId}" alt="">`
       : `<div class="thumb art">${window.foodArt ? foodArt(p.category) : esc(catChar(p.category))}</div>`;
@@ -599,18 +599,20 @@ function dismissSheet(sheet) {
 function enableSwipeToClose(sheet, { fromBody = true } = {}) {
   const body = $('.sheet-body', sheet);
   const backdrop = $('#backdrop');
-  let y0 = 0, t0 = 0, dy = 0, state = null; // null | 'maybe' | 'drag'
+  let x0 = 0, y0 = 0, t0 = 0, dy = 0, state = null; // null | 'maybe' | 'drag'
   sheet.addEventListener('touchstart', e => {
     state = null;
     if (e.touches.length !== 1) return;
     const inBody = body.contains(e.target);
     if (inBody && (!fromBody || body.scrollTop > 0 || e.target.closest('textarea, input[type=range]'))) return;
-    y0 = e.touches[0].clientY; t0 = e.timeStamp; dy = 0; state = 'maybe';
+    x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; t0 = e.timeStamp; dy = 0; state = 'maybe';
   }, { passive: true });
   sheet.addEventListener('touchmove', e => {
     if (!state) return;
     dy = e.touches[0].clientY - y0;
     if (state === 'maybe') {
+      const dx = e.touches[0].clientX - x0;
+      if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) { state = null; return; } // 左右滑＝看封面照片
       if (dy > 8) { state = 'drag'; sheet.classList.add('dragging'); }
       else if (dy < -8) { state = null; return; } // 往上＝正常捲動
       else return;
@@ -766,14 +768,57 @@ function openDetail(id) {
   renderDetail(p);
 }
 
-function renderDetail(p) {
-  $('#dName').textContent = p.name;
+/* ---------- 封面照片（去之前先放的照片，像 FB 封面一樣全幅、可左右滑） ---------- */
+function coverHTML(p) {
+  const ids = p.cover || [];
+  if (!ids.length) return `
+    <div class="cover">
+      <button class="cover-empty" data-act="addCover">
+        <span class="cover-art" aria-hidden="true">${window.foodArt ? foodArt(p.category) : ''}</span>
+        <span><b>放幾張想吃的照片</b><small>菜單、餐點、店門口…去之前先看著期待一下</small></span>
+        <span class="cover-plus" aria-hidden="true">＋</span>
+      </button>
+    </div>`;
+  const many = ids.length > 1;
+  return `
+    <div class="cover">
+      <div class="cover-track" id="coverTrack">
+        ${ids.map((id, i) => `<button class="cover-slide" data-cover="${i}" aria-label="看第 ${i + 1} 張照片的全貌"><img data-pid="${id}" data-kind="full" alt=""></button>`).join('')}
+      </div>
+      ${many ? `
+        <span class="cover-count"><b id="coverIdx">1</b> / ${ids.length}</span>
+        ${ids.length <= 10 ? `<div class="cover-dots" id="coverDots">${ids.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div>` : ''}
+        <button class="cover-nav prev" data-cover-nav="-1" aria-label="上一張">‹</button>
+        <button class="cover-nav next" data-cover-nav="1" aria-label="下一張">›</button>` : ''}
+      <button class="cover-add" data-act="addCover">＋ 照片</button>
+    </div>`;
+}
+
+function bindCover(body, startAt = 0) {
+  const track = $('#coverTrack', body);
+  if (!track) return;
+  const n = track.children.length;
+  const sync = () => {
+    const i = Math.max(0, Math.min(n - 1, Math.round(track.scrollLeft / Math.max(1, track.clientWidth))));
+    const idx = $('#coverIdx', body); if (idx) idx.textContent = i + 1;
+    $$('#coverDots i', body).forEach((d, k) => d.classList.toggle('on', k === i));
+    $$('[data-cover-nav]', body).forEach(b => { b.disabled = b.dataset.coverNav === '-1' ? i === 0 : i === n - 1; });
+  };
+  track.onscroll = sync;
+  if (startAt) track.scrollLeft = startAt * track.clientWidth;
+  sync();
+}
+
+function renderDetail(p, { coverAt = 0 } = {}) {
   const d = me && hasLoc(p) ? fmtDist(distM(me, p)) : '';
   const mapsQ = encodeURIComponent(`${p.name} ${p.address || ''}`.trim());
   const items = (p.items || []).map((t, i) => ({ t, i })).filter(x => x.t);
   p.photos = p.photos || [];
+  p.cover = p.cover || [];
   const body = $('#detailBody');
   body.innerHTML = `
+    ${coverHTML(p)}
+    <h2 class="d-name" id="dName">${esc(p.name)}</h2>
     <div class="card-meta">
       <span class="tag">${esc(p.category || '其他')}</span>
       ${p.visited ? '<span class="tag done">去過</span>' : '<span class="tag outline">想去</span>'}
@@ -826,6 +871,7 @@ function renderDetail(p) {
       <button class="secondary danger" data-act="delete">刪除</button>
     </div>`;
   hydratePhotos(body);
+  bindCover(body, coverAt);
 
   mountPaws($('#dWant'), p.want || 0, WANT_LABELS, v => { p.want = v; savePlaces(); renderAll(); });
   if (p.visited) {
@@ -840,7 +886,11 @@ function renderDetail(p) {
       got.closest('li').classList.toggle('got', got.checked); savePlaces(); return;
     }
     const ph = e.target.closest('[data-photo]');
-    if (ph) return openViewer(p, ph.dataset.photo);
+    if (ph) return openViewer(p, 'photos', Math.max(0, p.photos.indexOf(ph.dataset.photo)));
+    const cv = e.target.closest('[data-cover]');
+    if (cv) return openViewer(p, 'cover', +cv.dataset.cover);
+    const nav = e.target.closest('[data-cover-nav]');
+    if (nav) { const t = $('#coverTrack', body); return t?.scrollBy({ left: +nav.dataset.coverNav * t.clientWidth, behavior: 'smooth' }); }
     const act = e.target.closest('[data-act]')?.dataset.act; if (!act) return;
     if (act === 'show') { closeSheets(); window.scrollTo({ top: 0, behavior: 'smooth' }); map?.setView([p.lat, p.lng], 17); markerById.get(p.id)?.openPopup(); }
     if (act === 'order') openOrderCard(p);
@@ -848,21 +898,25 @@ function renderDetail(p) {
     if (act === 'visit') { p.visited = true; p.visitedAt = Date.now(); savePlaces(); renderAll(); renderDetail(p); toast('記得幫這家評分，也可以放幾張照片當回憶'); }
     if (act === 'unvisit') { p.visited = false; savePlaces(); renderAll(); renderDetail(p); }
     if (act === 'addPhoto') { $('#memoryInput').click(); }
+    if (act === 'addCover') { $('#coverInput').click(); }
     if (act === 'edit') openEdit(p);
     if (act === 'delete') {
-      if (!confirm(`確定要把「${p.name}」從口袋拿出來嗎？${p.photos.length ? `\n（${p.photos.length} 張回憶照片也會一起刪除）` : ''}`)) return;
-      await deletePhotoRecords(p.photos);
+      const allIds = [...p.cover, ...p.photos];
+      if (!confirm(`確定要把「${p.name}」從口袋拿出來嗎？${allIds.length ? `\n（${allIds.length} 張照片也會一起刪除）` : ''}`)) return;
+      await deletePhotoRecords(allIds);
       places = places.filter(x => x.id !== p.id); savePlaces(); closeSheets(); renderAll(); toast('已刪除');
     }
   };
 }
 
-/* ---------- 美食回憶照片 ---------- */
-async function addMemoryPhotos(files) {
+/* ---------- 照片：封面（field = 'cover'）／美食回憶（field = 'photos'） ---------- */
+async function addPhotos(files, field = 'photos') {
   const p = places.find(x => x.id === openDetailId);
   if (!p || !files.length) return;
   try { navigator.storage?.persist?.(); } catch {}
   toast(`正在存 ${files.length} 張照片…`);
+  p[field] = p[field] || [];
+  const firstNew = p[field].length;
   let ok = 0;
   for (const file of files) {
     if (!file.type.startsWith('image/')) continue;
@@ -871,32 +925,68 @@ async function addMemoryPhotos(files) {
       const [full, thumb] = await Promise.all([resizeBlob(img, 1600, 0.82), resizeBlob(img, 420, 0.72)]);
       const id = uid();
       await photoDB.put({ id, placeId: p.id, full, thumb, createdAt: Date.now() });
-      p.photos = p.photos || [];
-      p.photos.push(id); ok++;
+      p[field].push(id); ok++;
     } catch (e) { console.error(e); }
   }
   savePlaces(); renderAll();
-  if (openDetailId === p.id) renderDetail(p);
-  toast(ok ? `已加入 ${ok} 張美食回憶` : '照片存不進去，請再試一次');
+  if (openDetailId === p.id) {
+    renderDetail(p, { coverAt: field === 'cover' && ok ? firstNew : 0 });
+    if (field === 'cover' && ok) $('#detailBody').scrollTop = 0;
+  }
+  const what = field === 'cover' ? '張想吃的照片' : '張美食回憶';
+  toast(ok ? `已加入 ${ok} ${what}` : '照片存不進去，請再試一次');
 }
 
-async function openViewer(p, photoId) {
-  const u = await photoURL(photoId, 'full');
-  if (!u) return toast('找不到這張照片');
-  const rec = await photoDB.get(photoId);
-  viewing = { placeId: p.id, photoId };
-  $('#viewerImg').src = u;
-  $('#viewerDate').textContent = rec ? fmtDate(rec.createdAt) : '';
+// 全螢幕看照片：可左右滑，照片完整顯示不裁切
+function openViewer(p, field, index = 0) {
+  const ids = [...(p[field] || [])];
+  if (!ids.length) return;
+  index = Math.max(0, Math.min(ids.length - 1, index));
+  viewing = { placeId: p.id, field, ids, index: -1 };
+  const alt = field === 'cover' ? '想吃的照片' : '美食回憶';
+  const track = $('#viewerTrack');
+  track.innerHTML = ids.map(id => `<div class="viewer-slide"><img data-pid="${id}" data-kind="full" alt="${alt}"></div>`).join('');
   $('#viewer').classList.remove('hidden');
+  hydratePhotos(track);
+  track.onscroll = syncViewer;
+  track.scrollLeft = index * track.clientWidth;
+  syncViewer();
+}
+
+async function syncViewer() {
+  if (!viewing) return;
+  const track = $('#viewerTrack');
+  const n = viewing.ids.length;
+  const i = Math.max(0, Math.min(n - 1, Math.round(track.scrollLeft / Math.max(1, track.clientWidth))));
+  if (i === viewing.index) return;
+  viewing.index = i;
+  $('#viewerCount').textContent = n > 1 ? `${i + 1} / ${n}` : '';
+  $$('[data-viewer-nav]').forEach(b => { b.disabled = b.dataset.viewerNav === '-1' ? i === 0 : i === n - 1; b.classList.toggle('hidden', n < 2); });
+  $('#viewerDate').textContent = '';
+  try {
+    const rec = await photoDB.get(viewing.ids[i]);
+    if (viewing && viewing.index === i) $('#viewerDate').textContent = rec ? `${fmtDate(rec.createdAt)} 加入` : '';
+  } catch {}
+}
+
+function stepViewer(dir) {
+  const track = $('#viewerTrack');
+  track.scrollBy({ left: dir * track.clientWidth, behavior: 'smooth' });
 }
 
 async function deleteViewingPhoto() {
   if (!viewing) return;
   if (!confirm('刪除這張照片？')) return;
-  const p = places.find(x => x.id === viewing.placeId);
-  await deletePhotoRecords([viewing.photoId]);
-  if (p) { p.photos = (p.photos || []).filter(id => id !== viewing.photoId); savePlaces(); renderAll(); if (openDetailId === p.id) renderDetail(p); }
-  closeOverlays();
+  const { placeId, field, ids, index } = viewing;
+  const photoId = ids[index];
+  const p = places.find(x => x.id === placeId);
+  await deletePhotoRecords([photoId]);
+  if (!p) return closeOverlays();
+  p[field] = (p[field] || []).filter(id => id !== photoId);
+  savePlaces(); renderAll();
+  const next = Math.min(index, p[field].length - 1);
+  if (openDetailId === p.id) renderDetail(p, { coverAt: field === 'cover' ? Math.max(0, next) : 0 });
+  if (p[field].length) openViewer(p, field, next); else closeOverlays();
 }
 
 function openOrderCard(p) {
@@ -936,7 +1026,7 @@ const blobToDataURL = b => new Promise((res, rej) => { const r = new FileReader(
 async function exportData() {
   toast('正在打包備份…');
   const photos = {};
-  for (const p of places) for (const id of p.photos || []) {
+  for (const p of places) for (const id of [...(p.cover || []), ...(p.photos || [])]) {
     try { const rec = await photoDB.get(id); if (rec) photos[id] = { createdAt: rec.createdAt, data: await blobToDataURL(rec.full) }; } catch {}
   }
   const blob = new Blob([JSON.stringify({ app: 'meowfood', version: 2, exportedAt: new Date().toISOString(), places, photos })], { type: 'application/json' });
@@ -991,6 +1081,7 @@ function bindEvents() {
   enableSwipeToClose($('#sheetSettings'));
   $$('[data-close-overlay]').forEach(b => b.onclick = closeOverlays);
   $('#btnDelPhoto').onclick = deleteViewingPhoto;
+  $$('[data-viewer-nav]').forEach(b => b.onclick = () => stepViewer(+b.dataset.viewerNav));
 
   // 主題切換
   $('#catSwitch').onclick = e => {
@@ -1049,7 +1140,8 @@ function bindEvents() {
     f.elements['item' + slot].value = b.dataset.sug; b.remove();
   };
   $('#editForm').onsubmit = saveEdit;
-  $('#memoryInput').onchange = e => { addMemoryPhotos([...e.target.files]); e.target.value = ''; };
+  $('#memoryInput').onchange = e => { addPhotos([...e.target.files], 'photos'); e.target.value = ''; };
+  $('#coverInput').onchange = e => { addPhotos([...e.target.files], 'cover'); e.target.value = ''; };
 
   // 設定
   $('#radius').oninput = e => { $('#radiusVal').textContent = e.target.value; };
@@ -1077,6 +1169,7 @@ function bindEvents() {
   $('#importFile').onchange = e => { if (e.target.files[0]) importData(e.target.files[0]); e.target.value = ''; };
 
   document.addEventListener('keydown', e => {
+    if (viewing && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return stepViewer(e.key === 'ArrowLeft' ? -1 : 1);
     if (e.key !== 'Escape') return;
     if ($$('.overlay').some(o => !o.classList.contains('hidden'))) return closeOverlays();
     draft = null; closeSheets();

@@ -166,13 +166,11 @@
   </section>
 
   <!-- 店家詳情 -->
-  <section class="sheet hidden" id="sheetDetail" role="dialog" aria-modal="true">
+  <section class="sheet hidden" id="sheetDetail" role="dialog" aria-modal="true" aria-labelledby="dName">
     <div class="sheet-handle" aria-hidden="true"></div>
-    <div class="sheet-head">
-      <h2 id="dName"></h2>
-    </div>
-    <div class="sheet-body" id="detailBody"></div>
+    <div class="sheet-body detail-body" id="detailBody"></div>
     <input type="file" accept="image/*" multiple id="memoryInput" hidden />
+    <input type="file" accept="image/*" multiple id="coverInput" hidden />
   </section>
 
   <!-- 設定 -->
@@ -229,7 +227,7 @@
       </div>
 
       <button class="primary" id="btnSaveSettings">儲存設定</button>
-      <p class="muted small center">喵食口袋 v1.3 ・ 地圖資料 © OpenStreetMap</p>
+      <p class="muted small center">喵食口袋 v1.4 ・ 地圖資料 © OpenStreetMap</p>
     </div>
   </section>
 
@@ -242,8 +240,11 @@
   <!-- 照片檢視 -->
   <section class="overlay viewer hidden" id="viewer" role="dialog" aria-modal="true">
     <button class="icon-btn" data-close-overlay aria-label="關閉"><svg viewBox="0 0 24 24"><use href="#i-x" /></svg></button>
-    <img id="viewerImg" alt="美食回憶" />
+    <div class="viewer-track" id="viewerTrack"></div>
+    <button class="viewer-nav prev" data-viewer-nav="-1" aria-label="上一張">‹</button>
+    <button class="viewer-nav next" data-viewer-nav="1" aria-label="下一張">›</button>
     <div class="viewer-bar">
+      <span id="viewerCount"></span>
       <span id="viewerDate"></span>
       <button class="chip-btn light" id="btnDelPhoto">刪除這張</button>
     </div>
