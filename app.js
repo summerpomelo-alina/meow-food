@@ -656,9 +656,11 @@ function mountPaws(el, value, labels, onChange) {
 
 /* ---------- 新增 / 編輯 ---------- */
 function openEdit(p = null) {
+  // cover：拜訪前的照片。已存的是 {id}，剛選的是 {full, thumb, url}（按「收進口袋」才真正存）
+  const cover = p ? (p.cover || []).map(id => ({ id, y: coverY(p, id) })) : [];
   draft = p
-    ? { id: p.id, category: p.category, want: p.want || 0, suggestions: [] }
-    : { id: null, category: null, want: 0, suggestions: [] };
+    ? { id: p.id, category: p.category, want: p.want || 0, suggestions: [], cover, busy: 0, aiBusy: false }
+    : { id: null, category: null, want: 0, suggestions: [], cover, busy: 0, aiBusy: false };
   const f = $('#editForm');
   f.reset();
   $('#editTitle').textContent = p ? '編輯店家' : '新增口袋名單';
@@ -670,8 +672,52 @@ function openEdit(p = null) {
   $('#aiStatus').className = 'ai-status hidden';
   $('#suggestBox').classList.add('hidden');
   renderCatPicker();
+  renderPrePhotos();
+  updateSaveBtn();
   mountPaws($('#wantPaws'), draft.want, WANT_LABELS, v => { draft.want = v; });
   openSheet('sheetEdit');
+}
+
+function updateSaveBtn() {
+  const b = $('#btnSave');
+  const busy = !!draft && (draft.busy > 0 || draft.aiBusy);
+  b.disabled = busy;
+  b.textContent = draft && draft.busy > 0 ? '照片處理中…' : (draft?.id ? '儲存' : '收進口袋');
+}
+
+/* ---------- 新增 / 編輯時就能放拜訪前的照片 ---------- */
+function renderPrePhotos() {
+  if (!draft) return;
+  const el = $('#prePhotos');
+  el.innerHTML = `
+    <button type="button" class="pre-add" data-pre-add ${draft.busy ? 'disabled' : ''}>
+      ${draft.busy ? '<span class="small">處理中…</span>' : '<span class="paw-img" aria-hidden="true"></span><span>加照片</span>'}
+    </button>` +
+    draft.cover.map((c, i) => `
+    <div class="pre-ph">
+      ${c.id ? `<img data-pid="${c.id}" alt="" style="object-position:50% ${c.y}%">` : `<img src="${c.url}" alt="">`}
+      ${i === 0 ? '<span class="pre-first">封面</span>' : ''}
+      <button type="button" class="pre-del" data-pre-del="${i}" aria-label="移除這張照片">×</button>
+    </div>`).join('');
+  hydratePhotos(el);
+}
+
+async function addPrePhotos(files) {
+  const d = draft;
+  if (!d || !files.length) return;
+  d.busy++; renderPrePhotos(); updateSaveBtn();
+  for (const file of files) {
+    if (!file.type.startsWith('image/')) continue;
+    try {
+      const img = await loadImage(file);
+      const [full, thumb] = await Promise.all([resizeBlob(img, 1600, 0.82), resizeBlob(img, 420, 0.72)]);
+      d.cover.push({ full, thumb, url: URL.createObjectURL(thumb), y: 50 });
+      if (draft === d) renderPrePhotos();
+    } catch (e) { console.error(e); toast('有一張照片讀不到，請換一張'); }
+  }
+  d.busy--;
+  if (draft !== d) return; // 表單已關閉
+  renderPrePhotos(); updateSaveBtn();
 }
 
 // 截圖只拿來解析，不顯示也不保存
@@ -706,7 +752,8 @@ async function handleImageFile(file) {
     return;
   }
   setAiStatus('', `<div class="avatar" aria-hidden="true"></div><span>${esc(curCatName())}正在看截圖…</span>`);
-  $('#btnSave').disabled = true;
+  const d = draft;
+  d.aiBusy = true; updateSaveBtn();
   try {
     const dataUrl = resizeTo(img, 1568, 0.85);
     const r = await analyzeScreenshot(dataUrl.split(',')[1], 'image/jpeg');
@@ -724,7 +771,8 @@ async function handleImageFile(file) {
     console.error(e);
     setAiStatus('err', `解析失敗：${esc(e.message)}。可以手動填寫。`);
   } finally {
-    $('#btnSave').disabled = false;
+    d.aiBusy = false;
+    if (draft === d) updateSaveBtn();
   }
 }
 
@@ -735,28 +783,50 @@ function renderSuggestions() {
   box.classList.remove('hidden');
 }
 
-function saveEdit(e) {
+async function saveEdit(e) {
   e.preventDefault();
+  const d = draft;
+  if (!d) return;
+  if (d.busy || d.aiBusy) return toast('還在處理中，等一下再按');
   const f = $('#editForm');
   const name = f.elements.name.value.trim();
   if (!name) return toast('請填店名');
   const items = [0, 1, 2].map(i => f.elements['item' + i].value.trim());
   const address = f.elements.address.value.trim();
-  let p = draft.id && places.find(x => x.id === draft.id);
+  let p = d.id && places.find(x => x.id === d.id);
   const isNew = !p;
   const addrChanged = p && p.address !== address;
+  const placeId = p ? p.id : uid();
+
+  // 先把新選的照片存進 IndexedDB，再寫入店家資料
+  $('#btnSave').disabled = true;
+  const cover = []; let failed = 0;
+  try { if (d.cover.some(c => !c.id)) navigator.storage?.persist?.(); } catch {}
+  for (const c of d.cover) {
+    if (c.id) { cover.push(c.id); continue; }
+    const id = uid();
+    try { await photoDB.put({ id, placeId, full: c.full, thumb: c.thumb, createdAt: Date.now() }); cover.push(id); }
+    catch (err) { console.error(err); failed++; }
+    URL.revokeObjectURL(c.url);
+  }
+  const removed = p ? (p.cover || []).filter(id => !cover.includes(id)) : [];
+  if (removed.length) await deletePhotoRecords(removed);
+
   if (isNew) {
-    p = { id: uid(), createdAt: Date.now(), visited: false, rating: 0, review: '', got: [false, false, false], photos: [] };
+    p = { id: placeId, createdAt: Date.now(), visited: false, rating: 0, review: '', got: [false, false, false], photos: [] };
     places.unshift(p);
   }
-  Object.assign(p, { name, address, items, note: f.elements.note.value.trim(), category: draft.category || '其他', want: draft.want });
+  Object.assign(p, { name, address, items, note: f.elements.note.value.trim(), category: d.category || '其他', want: d.want, cover });
+  if (p.coverPos) for (const id of removed) delete p.coverPos[id];
   delete p.thumb;
   if (addrChanged) { delete p.lat; delete p.lng; }
   savePlaces();
-  draft = null;
-  closeSheets();
+  if (draft === d) { draft = null; closeSheets(); }
   renderAll();
-  toast(isNew ? `「${name}」收進口袋了` : '已更新');
+  const added = cover.length - (d.cover.length - d.cover.filter(c => !c.id).length);
+  toast(failed ? `有 ${failed} 張照片存不進去，其他都存好了`
+    : isNew ? `「${name}」收進口袋了${cover.length ? `（${cover.length} 張照片）` : ''}`
+    : added > 0 ? `已更新，加了 ${added} 張照片` : '已更新');
   if (!hasLoc(p) && (address || name)) locatePlace(p);
 }
 
@@ -1246,6 +1316,17 @@ function bindEvents() {
     f.elements['item' + slot].value = b.dataset.sug; b.remove();
   };
   $('#editForm').onsubmit = saveEdit;
+  $('#prePhotos').onclick = e => {
+    if (!draft) return;
+    if (e.target.closest('[data-pre-add]')) return $('#prePhotoInput').click();
+    const del = e.target.closest('[data-pre-del]');
+    if (del) {
+      const [c] = draft.cover.splice(+del.dataset.preDel, 1);
+      if (c && !c.id) URL.revokeObjectURL(c.url);
+      renderPrePhotos();
+    }
+  };
+  $('#prePhotoInput').onchange = e => { addPrePhotos([...e.target.files]); e.target.value = ''; };
   $('#memoryInput').onchange = e => { addPhotos([...e.target.files], 'photos'); e.target.value = ''; };
   $('#coverInput').onchange = e => { addPhotos([...e.target.files], 'cover'); e.target.value = ''; };
 

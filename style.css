@@ -302,6 +302,31 @@ main { max-width: 720px; margin: 0 auto; padding: 14px 16px 0; }
 .top3 li::before { content: counter(n); flex: none; width: 20px; font-family: var(--serif); font-weight: 700; color: var(--accent); font-size: 1.1rem; text-align: center; }
 .suggest { margin-top: 8px; }
 
+/* 新增時的拜訪前照片：可左右滑的一排小圖 */
+.pre-photos {
+  display: flex; gap: 8px; overflow-x: auto; overflow-y: hidden; padding: 2px 0 4px;
+  scrollbar-width: none; overscroll-behavior-x: contain; touch-action: pan-x pan-y;
+}
+.pre-photos::-webkit-scrollbar { display: none; }
+.pre-add, .pre-ph { flex: none; width: 86px; height: 86px; border-radius: 10px; }
+.pre-add {
+  border: 1px dashed var(--ink-soft); background: var(--paper); color: var(--ink-soft); cursor: pointer;
+  display: grid; place-content: center; justify-items: center; gap: 4px; font-size: .8rem; padding: 0;
+}
+.pre-add .paw-img { width: 22px; height: 26px; }
+.pre-add:disabled { opacity: .6; }
+.pre-ph { position: relative; overflow: hidden; background: var(--bg-deep); }
+.pre-ph img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pre-del {
+  position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; border-radius: 50%; padding: 0 0 2px;
+  border: none; background: rgba(30, 24, 18, .62); color: #fff; font-size: 1rem; line-height: 1; cursor: pointer;
+  display: grid; place-items: center;
+}
+.pre-first {
+  position: absolute; left: 4px; bottom: 4px; padding: 0 6px; border-radius: 4px;
+  background: rgba(30, 24, 18, .55); color: #fff; font-size: .68rem;
+}
+
 /* 貓掌評分（用目前主題貓咪的掌） */
 .paws { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .paw {
