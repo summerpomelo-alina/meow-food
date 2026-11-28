@@ -125,7 +125,7 @@ async function deletePhotoRecords(ids = []) {
 let me = null;                 // 目前位置 {lat, lng, acc}
 let lastRenderPos = null;
 let watchId = null;
-let filter = { status: 'all', cat: '全部', city: '全部', sort: 'distance' };
+let filter = { status: 'all', cats: new Set(), city: '全部', sort: 'distance' }; // cats 空的＝全部類型（可複選）
 let draft = null;              // 編輯中的資料
 let openDetailId = null;
 let viewing = null;            // 照片檢視 {placeId, photoId}
@@ -482,7 +482,7 @@ const CITY_ORDER = [...CITIES, CITY_OTHER, CITY_NONE];
 function visiblePlaces() {
   return places.filter(p =>
     (filter.status === 'all' || (filter.status === 'done') === !!p.visited) &&
-    (filter.cat === '全部' || p.category === filter.cat) &&
+    (!filter.cats.size || filter.cats.has(p.category || '其他')) &&
     (filter.city === '全部' || cityOf(p) === filter.city));
 }
 
@@ -502,11 +502,12 @@ function renderCatFilter() {
   const el = $('#catFilter');
   el.parentElement.classList.toggle('hidden', !used.length);
   if (!used.length) { el.innerHTML = ''; return; }
-  if (filter.cat !== '全部' && !used.includes(filter.cat)) filter.cat = '全部';
+  for (const c of filter.cats) if (!used.includes(c)) filter.cats.delete(c);
   const ordered = allCategories().filter(c => used.includes(c));
   el.innerHTML = ['全部', ...ordered].map(c => {
     const n = c === '全部' ? places.length : places.filter(p => p.category === c).length;
-    return `<button class="chip ${filter.cat === c ? 'active' : ''}" data-cat="${esc(c)}">${esc(c)}<span class="n">${n}</span></button>`;
+    const on = c === '全部' ? !filter.cats.size : filter.cats.has(c);
+    return `<button class="chip ${on ? 'active' : ''}" data-cat="${esc(c)}" aria-pressed="${on}">${esc(c)}<span class="n">${n}</span></button>`;
   }).join('');
 }
 
@@ -1282,7 +1283,11 @@ function bindEvents() {
   $('#sortSel').onchange = e => { filter.sort = e.target.value; renderList(); };
   $('#catFilter').onclick = e => {
     const b = e.target.closest('[data-cat]'); if (!b) return;
-    filter.cat = b.dataset.cat; renderAll();
+    const c = b.dataset.cat;
+    if (c === '全部') filter.cats.clear();
+    else if (filter.cats.has(c)) filter.cats.delete(c);
+    else filter.cats.add(c);
+    renderAll();
   };
   $('#cityFilter').onclick = e => {
     const b = e.target.closest('[data-city]'); if (!b) return;
