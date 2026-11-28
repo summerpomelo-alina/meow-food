@@ -1400,7 +1400,33 @@ async function boot() {
   if (missing.length) savePlaces();
 
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-    navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW', e));
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(e => console.warn('SW', e));
+  }
+}
+
+/* ---------- 自動更新 ----------
+   iPhone 加到主畫面的 App 常常只是從背景叫回來、不會重新載入，所以：
+   每次切回 App 都檢查有沒有新版；新版裝好就自動重新載入（正在看店家或填表單時，等離開 App 再載入）。 */
+const APP_VERSION = 'v1.8';
+let reloadPending = false;
+function reloadForUpdate() {
+  const busy = draft || openDetailId || $$('.overlay').some(o => !o.classList.contains('hidden'));
+  if (busy) { reloadPending = true; return; }
+  location.reload();
+}
+if ('serviceWorker' in navigator) {
+  const hadController = !!navigator.serviceWorker.controller; // 第一次安裝不用重新載入
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController) reloadForUpdate(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') navigator.serviceWorker.getRegistration().then(r => r && r.update()).catch(() => {});
+    else if (reloadPending) location.reload();
+  });
+}
+{
+  const last = localStorage.getItem('meowfood.version');
+  if (last !== APP_VERSION) {
+    localStorage.setItem('meowfood.version', APP_VERSION);
+    if (last) setTimeout(() => toast(`已更新到新版 ${APP_VERSION}`), 800);
   }
 }
 
