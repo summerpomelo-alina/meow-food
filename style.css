@@ -37,8 +37,10 @@
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html, body { margin: 0; }
-html { overflow-x: hidden; overflow-x: clip; }
+html, body { margin: 0; max-width: 100%; }
+/* 整個 App 不能左右滑：任何東西超出都裁掉；關掉雙擊放大 */
+html { overflow-x: hidden; overflow-x: clip; touch-action: manipulation; }
+body { overflow-wrap: anywhere; }
 body {
   font-family: var(--sans);
   font-weight: 400;
@@ -49,7 +51,7 @@ body {
   background-size: 4px 4px;
   min-height: 100vh;
   padding-bottom: calc(110px + var(--safe-b));
-  overflow-x: hidden;
+  overflow-x: hidden; overflow-x: clip;
   letter-spacing: .02em;
   transition: background-color .4s, color .4s;
 }
@@ -160,6 +162,7 @@ main { max-width: 720px; margin: 0 auto; padding: 14px 16px 0; }
   border-left-width: 4px;
   display: flex; gap: 12px; align-items: center; animation: rise .35s ease-out;
 }
+.nearby > div:not(.avatar) { min-width: 0; flex: 1; }
 .nearby b { display: block; font-family: var(--serif); }
 .nearby .small { color: var(--ink-soft); }
 .nearby button { margin-left: auto; flex: none; }
@@ -171,13 +174,14 @@ main { max-width: 720px; margin: 0 auto; padding: 14px 16px 0; }
 .section-title .en { font-size: .9rem; }
 
 /* ----- 篩選 ----- */
-.filters { display: flex; gap: 10px; align-items: center; margin-top: 12px; }
+.filters { display: flex; gap: 10px; align-items: center; margin-top: 12px; min-width: 0; }
 .seg { display: flex; background: var(--paper); border: 1px solid var(--line); border-radius: 999px; padding: 3px; }
 .seg-btn { border: none; background: none; padding: 5px 14px; border-radius: 999px; cursor: pointer; color: var(--ink-soft); font-size: .88rem; }
 .seg-btn.active { background: var(--accent); color: var(--accent-ink); }
+/* 16px：小於 16px 的選單在 iPhone 點了會把整頁放大，放大後整個 App 就能左右滑 */
 .sort-sel {
-  margin-left: auto; border: 1px solid var(--line); border-radius: 999px; background: var(--paper);
-  padding: 6px 12px; font-size: .88rem;
+  margin-left: auto; min-width: 0; max-width: 46%; border: 1px solid var(--line); border-radius: 999px; background: var(--paper);
+  padding: 4px 10px; font-size: 16px;
 }
 .chip-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .chip-row .row-label { flex: none; font-family: var(--serif); font-weight: 700; font-size: .8rem; color: var(--ink-soft); padding-top: 6px; }
@@ -349,14 +353,44 @@ main { max-width: 720px; margin: 0 auto; padding: 14px 16px 0; }
   background: rgba(30, 24, 18, .5); color: #fff; font-size: .74rem; letter-spacing: .06em; backdrop-filter: blur(4px);
 }
 .cover-count b { font-weight: 700; }
-.cover-dots { position: absolute; left: 0; right: 0; bottom: 14px; display: flex; justify-content: center; gap: 5px; pointer-events: none; }
+.cover-dots { position: absolute; left: 14px; bottom: 18px; display: flex; gap: 5px; pointer-events: none; }
 .cover-dots i { width: 6px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, .55); box-shadow: 0 0 3px rgba(0, 0, 0, .35); transition: width .2s, background .2s; }
 .cover-dots i.on { width: 16px; background: #fff; }
-.cover-add {
-  position: absolute; right: 12px; bottom: 10px; border: none; border-radius: 999px; cursor: pointer;
+.cover-tools { position: absolute; right: 12px; bottom: 10px; display: flex; gap: 6px; }
+.cover-pill {
+  border: none; border-radius: 999px; cursor: pointer; white-space: nowrap;
   padding: 5px 12px; font-size: .8rem; color: var(--ink);
   background: color-mix(in srgb, var(--paper) 92%, transparent); box-shadow: 0 2px 8px rgba(0, 0, 0, .18);
 }
+
+/* 調整封面照片位置 */
+.overlay.cover-edit { background: #19140F; padding: 0; color: #eee; }
+.ce-inner { width: 100%; max-width: 720px; }
+.ce-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 0 16px; }
+.ce-head h3 { margin: 0; font-size: 1.05rem; color: #fff; }
+.ce-head span { font-size: .8rem; color: #bbb; }
+.ce-hint { margin: 6px 16px 12px; font-size: .82rem; color: #bbb; }
+/* 框的大小和卡片上的封面一樣 */
+.ce-frame {
+  position: relative; width: 100%; height: min(60vw, 320px); overflow: hidden; background: #000;
+  touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .35);
+}
+.ce-frame.dragging { cursor: grabbing; }
+.ce-frame.fixed { cursor: default; }
+.ce-frame img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; -webkit-user-drag: none; }
+.ce-frame:not(.fixed)::after {
+  content: "↕"; position: absolute; right: 10px; top: 10px; width: 28px; height: 28px; border-radius: 50%;
+  display: grid; place-items: center; font-size: .9rem; color: #fff; background: rgba(0, 0, 0, .45); pointer-events: none;
+}
+.ce-quick { display: flex; justify-content: center; gap: 8px; margin-top: 14px; }
+.ce-quick .chip-btn.on { background: #fff; color: var(--ink); }
+.ce-quick .chip-btn:disabled { opacity: .35; }
+.ce-actions { display: flex; gap: 10px; align-items: center; padding: 22px 16px calc(10px + var(--safe-b)); }
+.ce-actions button { border-radius: 999px; padding: 10px 16px; cursor: pointer; font-size: .92rem; white-space: nowrap; }
+.ce-del { margin-right: auto; border: 1px solid #D99A86; background: transparent; color: #F0B4A2; }
+.ce-cancel { border: 1px solid rgba(255, 255, 255, .5); background: transparent; color: #fff; }
+.ce-ok { border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); font-family: var(--serif); font-weight: 700; padding-left: 24px !important; padding-right: 24px !important; }
 .cover-nav { display: none; }
 @media (hover: hover) {
   .cover-nav {

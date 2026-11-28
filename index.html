@@ -3,6 +3,11 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <script>
+    // iPhone：點輸入框不要自動放大整頁（放大後整個 App 會左右滑）。iOS 仍然允許手指縮放。
+    if (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1))
+      document.querySelector('meta[name=viewport]').content += ', maximum-scale=1';
+  </script>
   <title>喵食口袋</title>
   <meta name="description" content="截圖收藏的美食口袋名單，由家裡四隻貓陪你覓食。" />
   <meta name="theme-color" content="#E8DCCC" />
@@ -227,7 +232,7 @@
       </div>
 
       <button class="primary" id="btnSaveSettings">儲存設定</button>
-      <p class="muted small center">喵食口袋 v1.4 ・ 地圖資料 © OpenStreetMap</p>
+      <p class="muted small center">喵食口袋 v1.5 ・ 地圖資料 © OpenStreetMap</p>
     </div>
   </section>
 
@@ -246,7 +251,30 @@
     <div class="viewer-bar">
       <span id="viewerCount"></span>
       <span id="viewerDate"></span>
+      <button class="chip-btn light" id="btnAdjustPhoto">調整位置</button>
       <button class="chip-btn light" id="btnDelPhoto">刪除這張</button>
+    </div>
+  </section>
+
+  <!-- 封面照片：調整上下位置 / 刪除 -->
+  <section class="overlay cover-edit hidden" id="coverEdit" role="dialog" aria-modal="true" aria-labelledby="ceTitle">
+    <div class="ce-inner">
+      <div class="ce-head">
+        <h3 id="ceTitle">調整照片位置</h3>
+        <span id="ceCount"></span>
+      </div>
+      <p class="ce-hint" id="ceHint">用手指上下拖曳照片，框裡就是卡片上看到的樣子</p>
+      <div class="ce-frame" id="ceFrame"><img id="ceImg" alt="" draggable="false" /></div>
+      <div class="ce-quick">
+        <button type="button" class="chip-btn light" data-ce-pos="0">靠上</button>
+        <button type="button" class="chip-btn light" data-ce-pos="50">置中</button>
+        <button type="button" class="chip-btn light" data-ce-pos="100">靠下</button>
+      </div>
+      <div class="ce-actions">
+        <button type="button" class="ce-del" id="ceDelete">刪除這張</button>
+        <button type="button" class="ce-cancel" data-close-overlay>取消</button>
+        <button type="button" class="ce-ok" id="ceOk">確定</button>
+      </div>
     </div>
   </section>
 

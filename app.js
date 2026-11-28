@@ -541,7 +541,7 @@ function renderList() {
       : (p.want ? `<span class="tag outline">想吃 ${miniPaws(p.want)}</span>` : '');
     const memId = (p.visited && p.photos?.[0]) || p.cover?.[0];
     const thumb = memId
-      ? `<img class="thumb" data-pid="${memId}" alt="">`
+      ? `<img class="thumb" data-pid="${memId}" alt="" style="object-position:50% ${coverY(p, memId)}%">`
       : `<div class="thumb art">${window.foodArt ? foodArt(p.category) : esc(catChar(p.category))}</div>`;
     const items = (p.items || []).filter(Boolean);
     return `<button class="card ${nearIds.has(p.id) ? 'near' : ''}" data-open="${p.id}">
@@ -636,7 +636,7 @@ function enableSwipeToClose(sheet, { fromBody = true } = {}) {
   sheet.addEventListener('touchcancel', end);
 }
 
-const closeOverlays = () => { $$('.overlay').forEach(o => o.classList.add('hidden')); viewing = null; };
+const closeOverlays = () => { $$('.overlay').forEach(o => o.classList.add('hidden')); viewing = null; ce = null; };
 
 /* ---------- 貓掌評分元件（掌的圖案跟著主題貓） ---------- */
 function mountPaws(el, value, labels, onChange) {
@@ -783,23 +783,31 @@ function coverHTML(p) {
   return `
     <div class="cover">
       <div class="cover-track" id="coverTrack">
-        ${ids.map((id, i) => `<button class="cover-slide" data-cover="${i}" aria-label="看第 ${i + 1} 張照片的全貌"><img data-pid="${id}" data-kind="full" alt=""></button>`).join('')}
+        ${ids.map((id, i) => `<button class="cover-slide" data-cover="${i}" aria-label="看第 ${i + 1} 張照片的全貌"><img data-pid="${id}" data-kind="full" alt="" style="object-position:50% ${coverY(p, id)}%"></button>`).join('')}
       </div>
       ${many ? `
         <span class="cover-count"><b id="coverIdx">1</b> / ${ids.length}</span>
         ${ids.length <= 10 ? `<div class="cover-dots" id="coverDots">${ids.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div>` : ''}
         <button class="cover-nav prev" data-cover-nav="-1" aria-label="上一張">‹</button>
         <button class="cover-nav next" data-cover-nav="1" aria-label="下一張">›</button>` : ''}
-      <button class="cover-add" data-act="addCover">＋ 照片</button>
+      <div class="cover-tools">
+        <button class="cover-pill" data-act="editCover">調整・刪除</button>
+        <button class="cover-pill" data-act="addCover">＋ 照片</button>
+      </div>
     </div>`;
 }
+// 封面照片的垂直位置（0 = 靠上、50 = 置中、100 = 靠下）
+const coverY = (p, id) => { const y = p.coverPos?.[id]; return typeof y === 'number' ? y : 50; };
+let coverCur = 0; // 封面目前顯示第幾張
 
 function bindCover(body, startAt = 0) {
   const track = $('#coverTrack', body);
+  coverCur = 0;
   if (!track) return;
   const n = track.children.length;
   const sync = () => {
     const i = Math.max(0, Math.min(n - 1, Math.round(track.scrollLeft / Math.max(1, track.clientWidth))));
+    coverCur = i;
     const idx = $('#coverIdx', body); if (idx) idx.textContent = i + 1;
     $$('#coverDots i', body).forEach((d, k) => d.classList.toggle('on', k === i));
     $$('[data-cover-nav]', body).forEach(b => { b.disabled = b.dataset.coverNav === '-1' ? i === 0 : i === n - 1; });
@@ -899,6 +907,7 @@ function renderDetail(p, { coverAt = 0 } = {}) {
     if (act === 'unvisit') { p.visited = false; savePlaces(); renderAll(); renderDetail(p); }
     if (act === 'addPhoto') { $('#memoryInput').click(); }
     if (act === 'addCover') { $('#coverInput').click(); }
+    if (act === 'editCover') openCoverEdit(p, coverCur);
     if (act === 'edit') openEdit(p);
     if (act === 'delete') {
       const allIds = [...p.cover, ...p.photos];
@@ -946,6 +955,7 @@ function openViewer(p, field, index = 0) {
   const alt = field === 'cover' ? '想吃的照片' : '美食回憶';
   const track = $('#viewerTrack');
   track.innerHTML = ids.map(id => `<div class="viewer-slide"><img data-pid="${id}" data-kind="full" alt="${alt}"></div>`).join('');
+  $('#btnAdjustPhoto').classList.toggle('hidden', field !== 'cover');
   $('#viewer').classList.remove('hidden');
   hydratePhotos(track);
   track.onscroll = syncViewer;
@@ -974,19 +984,110 @@ function stepViewer(dir) {
   track.scrollBy({ left: dir * track.clientWidth, behavior: 'smooth' });
 }
 
+// 刪掉一張照片，回傳刪除後應該停在第幾張
+async function removePhoto(p, field, photoId) {
+  const index = Math.max(0, (p[field] || []).indexOf(photoId));
+  await deletePhotoRecords([photoId]);
+  p[field] = (p[field] || []).filter(id => id !== photoId);
+  if (p.coverPos) delete p.coverPos[photoId];
+  savePlaces(); renderAll();
+  const next = Math.max(0, Math.min(index, p[field].length - 1));
+  if (openDetailId === p.id) renderDetail(p, { coverAt: field === 'cover' ? next : 0 });
+  toast('照片已刪除');
+  return next;
+}
+
 async function deleteViewingPhoto() {
   if (!viewing) return;
   if (!confirm('刪除這張照片？')) return;
   const { placeId, field, ids, index } = viewing;
-  const photoId = ids[index];
   const p = places.find(x => x.id === placeId);
-  await deletePhotoRecords([photoId]);
   if (!p) return closeOverlays();
-  p[field] = (p[field] || []).filter(id => id !== photoId);
-  savePlaces(); renderAll();
-  const next = Math.min(index, p[field].length - 1);
-  if (openDetailId === p.id) renderDetail(p, { coverAt: field === 'cover' ? Math.max(0, next) : 0 });
+  const next = await removePhoto(p, field, ids[index]);
   if (p[field].length) openViewer(p, field, next); else closeOverlays();
+}
+
+/* ---------- 封面照片：上下拖曳調整位置、刪除 ---------- */
+let ce = null; // { placeId, id, index, y, overflow }
+
+async function openCoverEdit(p, index = 0) {
+  const ids = p.cover || [];
+  if (!ids.length) return;
+  index = Math.max(0, Math.min(ids.length - 1, index));
+  const id = ids[index];
+  const u = await photoURL(id, 'full');
+  if (!u) return toast('找不到這張照片');
+  $$('.overlay').forEach(o => o.classList.add('hidden')); viewing = null;
+  ce = { placeId: p.id, id, index, y: coverY(p, id), overflow: 0 };
+  $('#ceCount').textContent = ids.length > 1 ? `第 ${index + 1} / ${ids.length} 張` : '';
+  const img = $('#ceImg');
+  img.src = u;
+  $('#coverEdit').classList.remove('hidden');
+  try { await img.decode(); } catch {}
+  measureCoverEdit();
+}
+
+// 照片用 cover 鋪滿框時，上下超出框多少像素（= 可以拖動的範圍）
+function measureCoverEdit() {
+  if (!ce) return;
+  const img = $('#ceImg'), frame = $('#ceFrame');
+  const fw = frame.clientWidth, fh = frame.clientHeight;
+  const nw = img.naturalWidth || 1, nh = img.naturalHeight || 1;
+  const scale = Math.max(fw / nw, fh / nh);
+  ce.overflow = Math.max(0, nh * scale - fh);
+  const movable = ce.overflow > 2;
+  $('#ceHint').textContent = movable
+    ? '用手指上下拖曳照片，框裡就是卡片上看到的樣子'
+    : '這張照片的高度剛好放得下，不需要調整上下位置';
+  $$('[data-ce-pos]').forEach(b => { b.disabled = !movable; });
+  frame.classList.toggle('fixed', !movable);
+  applyCoverEditY();
+}
+function applyCoverEditY() {
+  if (!ce) return;
+  ce.y = Math.max(0, Math.min(100, ce.y));
+  $('#ceImg').style.objectPosition = `50% ${ce.y}%`;
+  $$('[data-ce-pos]').forEach(b => b.classList.toggle('on', Math.abs(+b.dataset.cePos - ce.y) < 1));
+}
+
+function bindCoverEdit() {
+  const frame = $('#ceFrame');
+  let drag = null;
+  frame.addEventListener('pointerdown', e => {
+    if (!ce || ce.overflow <= 2) return;
+    drag = { y0: e.clientY, start: ce.y };
+    try { frame.setPointerCapture(e.pointerId); } catch {}
+    frame.classList.add('dragging');
+  });
+  frame.addEventListener('pointermove', e => {
+    if (!drag) return;
+    // 手指往下拖＝照片往下移＝看到比較上面的部分
+    ce.y = drag.start - (e.clientY - drag.y0) / ce.overflow * 100;
+    applyCoverEditY();
+  });
+  const end = () => { drag = null; frame.classList.remove('dragging'); };
+  frame.addEventListener('pointerup', end);
+  frame.addEventListener('pointercancel', end);
+  $$('[data-ce-pos]').forEach(b => b.onclick = () => { if (!ce) return; ce.y = +b.dataset.cePos; applyCoverEditY(); });
+  window.addEventListener('resize', measureCoverEdit);
+
+  $('#ceOk').onclick = () => {
+    const p = ce && places.find(x => x.id === ce.placeId);
+    if (p) {
+      p.coverPos = p.coverPos || {};
+      p.coverPos[ce.id] = Math.round(ce.y * 10) / 10;
+      savePlaces(); renderAll();
+      if (openDetailId === p.id) renderDetail(p, { coverAt: ce.index });
+      toast('照片位置已更新');
+    }
+    closeOverlays();
+  };
+  $('#ceDelete').onclick = async () => {
+    const p = ce && places.find(x => x.id === ce.placeId);
+    if (!p || !confirm('刪除這張照片？')) return;
+    const next = await removePhoto(p, 'cover', ce.id);
+    if (p.cover.length) openCoverEdit(p, next); else closeOverlays();
+  };
 }
 
 function openOrderCard(p) {
@@ -1082,6 +1183,11 @@ function bindEvents() {
   $$('[data-close-overlay]').forEach(b => b.onclick = closeOverlays);
   $('#btnDelPhoto').onclick = deleteViewingPhoto;
   $$('[data-viewer-nav]').forEach(b => b.onclick = () => stepViewer(+b.dataset.viewerNav));
+  $('#btnAdjustPhoto').onclick = () => {
+    const p = viewing && places.find(x => x.id === viewing.placeId);
+    if (p) openCoverEdit(p, viewing.index);
+  };
+  bindCoverEdit();
 
   // 主題切換
   $('#catSwitch').onclick = e => {
