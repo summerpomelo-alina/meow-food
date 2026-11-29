@@ -677,6 +677,7 @@ function openEdit(p = null) {
   renderCatPicker();
   renderPrePhotos();
   updateSaveBtn();
+  checkDraftDup();
   mountPaws($('#wantPaws'), draft.want, WANT_LABELS, v => { draft.want = v; });
   openSheet('sheetEdit');
 }
@@ -767,6 +768,7 @@ async function handleImageFile(file) {
     if (r.address) f.elements.address.value = r.address;
     if (r.category && !draft.categories.includes(r.category)) { draft.categories.push(r.category); renderCatPicker(); }
     if (r.note && !f.elements.note.value) f.elements.note.value = r.note;
+    checkDraftDup();
     draft.suggestions = (r.dishes || []).filter(Boolean).slice(0, 6);
     renderSuggestions();
     setAiStatus('ok', `<div class="avatar" style="animation:none" aria-hidden="true"></div><span>讀完了！${r.address ? '' : '截圖上沒有地址，'}請確認一下資料。</span>`);
@@ -786,6 +788,92 @@ function renderSuggestions() {
   box.classList.remove('hidden');
 }
 
+/* ---------- 重複偵測 ----------
+   店名：忽略空白、標點、全形半形、大小寫。地址：再把「臺」當「台」、去掉郵遞區號和「台灣」、
+   國字段號轉數字，只比到「號」為止（樓層不同也算同一個地址）。 */
+const normName = s => String(s || '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
+function addrKey(s) {
+  let a = String(s || '').normalize('NFKC').toLowerCase().replace(/臺/g, '台').replace(/[\s\p{P}\p{S}]/gu, '');
+  a = a.replace(/^(台灣|taiwan)/, '').replace(/^\d{3,6}/, '').replace(/^(台灣|taiwan)/, '');
+  a = a.replace(/([一二三四五六七八九])段/g, (_, c) => '一二三四五六七八九'.indexOf(c) + 1 + '段');
+  const i = a.indexOf('號');
+  if (i > 0) a = a.slice(0, i + 1);
+  return a.length >= 6 ? a : '';
+}
+// 回傳 [{ p, why, strong }]，strong＝很可能是同一家（新增時會再問一次）
+function findDuplicates(name, address, excludeId = null) {
+  const n = normName(name), a = addrKey(address);
+  if (!n && !a) return [];
+  const out = [];
+  for (const p of places) {
+    if (p.id === excludeId) continue;
+    const pn = normName(p.name), pa = addrKey(p.address);
+    const sameAddr = !!a && a === pa;
+    const addrConflict = !!a && !!pa && a !== pa;
+    const short = Math.min(n.length, pn.length), long = Math.max(n.length, pn.length);
+    const nameLike = !!n && !!pn && short >= 2 && short / long >= 0.4 && (n.includes(pn) || pn.includes(n));
+    let why = '', strong = true;
+    if (n && n === pn) {
+      if (addrConflict) { why = '同名但地址不同，可能是別家分店'; strong = false; }
+      else why = sameAddr ? '店名和地址都一樣' : '店名一樣';
+    } else if (nameLike && !addrConflict) why = sameAddr ? '店名很像、地址一樣' : '店名很像';
+    else if (sameAddr) why = '地址一樣';
+    if (why) out.push({ p, why, strong });
+  }
+  return out.sort((x, y) => y.strong - x.strong);
+}
+function dupRowHTML({ p, why }) {
+  return `<li>
+    <div class="dup-info"><b>${esc(p.name)}</b>
+      <span class="muted small">${esc([why, p.visited && '已去過'].filter(Boolean).join('・'))}${p.address ? `<br>${esc(p.address)}` : ''}</span></div>
+    <button type="button" class="chip-btn" data-dup-open="${p.id}">看這家</button>
+  </li>`;
+}
+function checkDraftDup() {
+  const box = $('#dupWarn');
+  if (!draft) { box.classList.add('hidden'); return []; }
+  const f = $('#editForm');
+  const dups = findDuplicates(f.elements.name.value, f.elements.address.value, draft.id);
+  if (!dups.length) { box.classList.add('hidden'); box.innerHTML = ''; return dups; }
+  const anyStrong = dups.some(x => x.strong);
+  box.innerHTML = `<p><b>${anyStrong ? '口袋裡好像已經有這家了' : '口袋裡有同名的店'}</b></p>
+    <ul class="dup-list">${dups.slice(0, 3).map(dupRowHTML).join('')}</ul>
+    ${dups.length > 3 ? `<p class="muted small">還有 ${dups.length - 3} 家也很像</p>` : ''}
+    <p class="muted small">如果是不同分店，照常收進口袋就好。</p>`;
+  box.classList.remove('hidden');
+  return dups;
+}
+function openDupPlace(id) {
+  if (draft) for (const c of draft.cover) if (!c.id) URL.revokeObjectURL(c.url);
+  draft = null;
+  openDetail(id);
+}
+
+// 設定頁：把現有名單裡疑似重複的店分組列出來
+function renderDupReport() {
+  const el = $('#dupReport');
+  const parent = new Map(places.map(p => [p.id, p.id]));
+  const find = id => { while (parent.get(id) !== id) id = parent.get(id); return id; };
+  const whyOf = new Map();
+  for (const p of places) for (const d of findDuplicates(p.name, p.address, p.id)) {
+    if (!d.strong) continue;
+    parent.set(find(p.id), find(d.p.id));
+    if (!whyOf.has(p.id)) whyOf.set(p.id, d.why);
+  }
+  const groups = new Map();
+  for (const p of places) if (whyOf.has(p.id)) {
+    const r = find(p.id);
+    if (!groups.has(r)) groups.set(r, []);
+    groups.get(r).push(p);
+  }
+  const list = [...groups.values()].filter(g => g.length > 1);
+  el.innerHTML = list.length
+    ? `<p class="small">找到 ${list.length} 組可能重複，點「看這家」進去，把多的那家刪掉就好：</p>` +
+      list.map(g => `<ul class="dup-list group">${g.map(p => dupRowHTML({ p, why: p.createdAt ? `${new Date(p.createdAt).toLocaleDateString('zh-TW')} 加入` : '' })).join('')}</ul>`).join('')
+    : '<p class="small">沒有重複的店家，口袋很整齊。</p>';
+  el.classList.remove('hidden');
+}
+
 async function saveEdit(e) {
   e.preventDefault();
   const d = draft;
@@ -798,6 +886,10 @@ async function saveEdit(e) {
   const address = f.elements.address.value.trim();
   let p = d.id && places.find(x => x.id === d.id);
   const isNew = !p;
+  if (isNew) {
+    const dup = findDuplicates(name, address).find(x => x.strong);
+    if (dup && !confirm(`口袋裡已經有「${dup.p.name}」了（${dup.why}）。\n還是要再收一次嗎？`)) return;
+  }
   const addrChanged = p && p.address !== address;
   const placeId = p ? p.id : uid();
 
@@ -1327,6 +1419,11 @@ function bindEvents() {
     f.elements['item' + slot].value = b.dataset.sug; b.remove();
   };
   $('#editForm').onsubmit = saveEdit;
+  $('#editForm').elements.name.addEventListener('input', checkDraftDup);
+  $('#editForm').elements.address.addEventListener('input', checkDraftDup);
+  $('#dupWarn').onclick = e => { const b = e.target.closest('[data-dup-open]'); if (b) openDupPlace(b.dataset.dupOpen); };
+  $('#btnFindDup').onclick = renderDupReport;
+  $('#dupReport').onclick = e => { const b = e.target.closest('[data-dup-open]'); if (b) openDetail(b.dataset.dupOpen); };
   $('#prePhotos').onclick = e => {
     if (!draft) return;
     if (e.target.closest('[data-pre-add]')) return $('#prePhotoInput').click();
@@ -1413,7 +1510,7 @@ async function boot() {
 /* ---------- 自動更新 ----------
    iPhone 加到主畫面的 App 常常只是從背景叫回來、不會重新載入，所以：
    每次切回 App 都檢查有沒有新版；新版裝好就自動重新載入（正在看店家或填表單時，等離開 App 再載入）。 */
-const APP_VERSION = 'v1.9';
+const APP_VERSION = 'v1.10';
 let reloadPending = false;
 function reloadForUpdate() {
   const busy = draft || openDetailId || $$('.overlay').some(o => !o.classList.contains('hidden'));

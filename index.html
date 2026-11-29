@@ -25,7 +25,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@1,500&family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@500;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-  <link rel="stylesheet" href="style.css?v=1.9" />
+  <link rel="stylesheet" href="style.css?v=1.10" />
 </head>
 <body>
   <!-- ===== 頂部 ===== -->
@@ -132,6 +132,7 @@
           <span>地址</span>
           <input name="address" maxlength="120" placeholder="例如：台北市信義區松仁路 100 號" />
         </label>
+        <div class="dup-warn hidden" id="dupWarn" role="status" aria-live="polite"></div>
 
         <div class="field">
           <span>拜訪前的照片 <small class="muted">菜單、餐點、店門口…會放在店家卡片最上方</small></span>
@@ -229,6 +230,15 @@
       </div>
 
       <div class="card-block">
+        <h3>重複的店家</h3>
+        <p class="muted small">新增時會自動提醒；這裡可以把以前不小心加了兩次的店找出來。</p>
+        <div class="row">
+          <button class="secondary" id="btnFindDup">檢查重複</button>
+        </div>
+        <div class="dup-report hidden" id="dupReport"></div>
+      </div>
+
+      <div class="card-block">
         <h3>備份</h3>
         <p class="muted small">資料和美食回憶照片都存在這支手機上。換手機前記得先匯出。</p>
         <div class="row">
@@ -238,7 +248,7 @@
       </div>
 
       <button class="primary" id="btnSaveSettings">儲存設定</button>
-      <p class="muted small center">喵食口袋 v1.9 ・ 地圖資料 © OpenStreetMap</p>
+      <p class="muted small center">喵食口袋 v1.10 ・ 地圖資料 © OpenStreetMap</p>
     </div>
   </section>
 
@@ -305,7 +315,7 @@
   </svg>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-  <script src="food-art.js?v=1.9"></script>
-  <script src="app.js?v=1.9"></script>
+  <script src="food-art.js?v=1.10"></script>
+  <script src="app.js?v=1.10"></script>
 </body>
 </html>

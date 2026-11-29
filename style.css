@@ -302,6 +302,19 @@ main { max-width: 720px; margin: 0 auto; padding: 14px 16px 0; }
 .top3 li::before { content: counter(n); flex: none; width: 20px; font-family: var(--serif); font-weight: 700; color: var(--accent); font-size: 1.1rem; text-align: center; }
 .suggest { margin-top: 8px; }
 
+/* 重複提醒 */
+.dup-warn { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--paper); border: 1px solid #C9907E; font-size: .88rem; }
+.dup-warn p { margin: 0 0 6px; }
+.dup-warn p:last-child { margin: 6px 0 0; }
+.dup-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.dup-list li { display: flex; align-items: center; gap: 10px; }
+.dup-info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dup-info b { display: block; font-family: var(--serif); }
+.dup-list .chip-btn { flex: none; }
+.dup-report { margin-top: 10px; }
+.dup-report p { margin: 0 0 8px; }
+.dup-list.group { padding: 10px 0; border-top: 1px dashed var(--line); }
+
 /* 新增時的拜訪前照片：可左右滑的一排小圖 */
 .pre-photos {
   display: flex; gap: 8px; overflow-x: auto; overflow-y: hidden; padding: 2px 0 4px;
