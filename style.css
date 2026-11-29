@@ -329,7 +329,14 @@ main { max-width: 720px; margin: 0 auto; padding: 14px 16px 0; }
 .pre-add .paw-img { width: 22px; height: 26px; }
 .pre-add:disabled { opacity: .6; }
 .pre-ph { position: relative; overflow: hidden; background: var(--bg-deep); }
+.pre-ph { cursor: pointer; }
 .pre-ph img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pre-adj {
+  position: absolute; right: 4px; bottom: 4px; padding: 1px 6px; border-radius: 999px;
+  background: rgba(0, 0, 0, .5); color: #fff; font-size: .68rem; pointer-events: none;
+}
+.pre-hint { display: block; margin-top: 6px; }
+.pre-hint.hidden { display: none; }
 .pre-del {
   position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; border-radius: 50%; padding: 0 0 2px;
   border: none; background: rgba(30, 24, 18, .62); color: #fff; font-size: 1rem; line-height: 1; cursor: pointer;

@@ -639,7 +639,7 @@ function enableSwipeToClose(sheet, { fromBody = true } = {}) {
   sheet.addEventListener('touchcancel', end);
 }
 
-const closeOverlays = () => { $$('.overlay').forEach(o => o.classList.add('hidden')); viewing = null; ce = null; };
+const closeOverlays = () => { $$('.overlay').forEach(o => o.classList.add('hidden')); viewing = null; if (ce?.revoke) URL.revokeObjectURL(ce.revoke); ce = null; };
 
 /* ---------- 貓掌評分元件（掌的圖案跟著主題貓） ---------- */
 function mountPaws(el, value, labels, onChange) {
@@ -698,11 +698,13 @@ function renderPrePhotos() {
       ${draft.busy ? '<span class="small">處理中…</span>' : '<span class="paw-img" aria-hidden="true"></span><span>加照片</span>'}
     </button>` +
     draft.cover.map((c, i) => `
-    <div class="pre-ph">
-      ${c.id ? `<img data-pid="${c.id}" alt="" style="object-position:50% ${c.y}%">` : `<img src="${c.url}" alt="">`}
+    <div class="pre-ph" data-pre-edit="${i}" role="button" tabindex="0" aria-label="調整第 ${i + 1} 張照片的位置">
+      ${c.id ? `<img data-pid="${c.id}" alt="" style="object-position:50% ${c.y}%">` : `<img src="${c.url}" alt="" style="object-position:50% ${c.y}%">`}
+      <span class="pre-adj" aria-hidden="true">調整</span>
       ${i === 0 ? '<span class="pre-first">封面</span>' : ''}
       <button type="button" class="pre-del" data-pre-del="${i}" aria-label="移除這張照片">×</button>
     </div>`).join('');
+  $('#prePhotosHint').classList.toggle('hidden', !draft.cover.length);
   hydratePhotos(el);
 }
 
@@ -900,7 +902,7 @@ async function saveEdit(e) {
   for (const c of d.cover) {
     if (c.id) { cover.push(c.id); continue; }
     const id = uid();
-    try { await photoDB.put({ id, placeId, full: c.full, thumb: c.thumb, createdAt: Date.now() }); cover.push(id); }
+    try { await photoDB.put({ id, placeId, full: c.full, thumb: c.thumb, createdAt: Date.now() }); cover.push(id); c.savedId = id; }
     catch (err) { console.error(err); failed++; }
     URL.revokeObjectURL(c.url);
   }
@@ -914,6 +916,13 @@ async function saveEdit(e) {
   Object.assign(p, { name, address, items, note: f.elements.note.value.trim(), categories: d.categories.length ? [...d.categories] : ['其他'], want: d.want, cover });
   p.category = p.categories[0];
   if (p.coverPos) for (const id of removed) delete p.coverPos[id];
+  for (const c of d.cover) {
+    const id = c.id || c.savedId;
+    if (!id || !cover.includes(id)) continue;
+    if (c.y === 50 && typeof p.coverPos?.[id] !== 'number') continue;
+    p.coverPos = p.coverPos || {};
+    p.coverPos[id] = c.y;
+  }
   delete p.thumb;
   if (addrChanged) { delete p.lat; delete p.lng; }
   savePlaces();
@@ -1174,7 +1183,29 @@ async function deleteViewingPhoto() {
 }
 
 /* ---------- 封面照片：上下拖曳調整位置、刪除 ---------- */
-let ce = null; // { placeId, id, index, y, overflow }
+let ce = null; // { placeId, id, index, y, overflow }；表單裡的照片是 { draft: true, index, y, overflow, revoke }
+
+// 新增／編輯表單裡的照片：點一下就能調整位置（按「收進口袋」才存）
+async function openDraftCoverEdit(index = 0) {
+  const d = draft;
+  if (!d || !d.cover.length) return;
+  index = Math.max(0, Math.min(d.cover.length - 1, index));
+  const c = d.cover[index];
+  let u, revoke = null;
+  if (c.id) u = await photoURL(c.id, 'full');
+  else u = revoke = URL.createObjectURL(c.full);
+  if (!u) return toast('找不到這張照片');
+  if (draft !== d) { if (revoke) URL.revokeObjectURL(revoke); return; }
+  if (ce?.revoke) URL.revokeObjectURL(ce.revoke);
+  ce = { draft: true, index, y: c.y, overflow: 0, revoke };
+  $('#ceCount').textContent = d.cover.length > 1 ? `第 ${index + 1} / ${d.cover.length} 張` : '';
+  $('#ceDelete').textContent = '移除這張';
+  const img = $('#ceImg');
+  img.src = u;
+  $('#coverEdit').classList.remove('hidden');
+  try { await img.decode(); } catch {}
+  measureCoverEdit();
+}
 
 async function openCoverEdit(p, index = 0) {
   const ids = p.cover || [];
@@ -1185,6 +1216,7 @@ async function openCoverEdit(p, index = 0) {
   if (!u) return toast('找不到這張照片');
   $$('.overlay').forEach(o => o.classList.add('hidden')); viewing = null;
   ce = { placeId: p.id, id, index, y: coverY(p, id), overflow: 0 };
+  $('#ceDelete').textContent = '刪除這張';
   $('#ceCount').textContent = ids.length > 1 ? `第 ${index + 1} / ${ids.length} 張` : '';
   const img = $('#ceImg');
   img.src = u;
@@ -1238,6 +1270,11 @@ function bindCoverEdit() {
   window.addEventListener('resize', measureCoverEdit);
 
   $('#ceOk').onclick = () => {
+    if (ce?.draft) {
+      const c = draft?.cover[ce.index];
+      if (c) { c.y = Math.round(ce.y * 10) / 10; renderPrePhotos(); }
+      return closeOverlays();
+    }
     const p = ce && places.find(x => x.id === ce.placeId);
     if (p) {
       p.coverPos = p.coverPos || {};
@@ -1249,6 +1286,14 @@ function bindCoverEdit() {
     closeOverlays();
   };
   $('#ceDelete').onclick = async () => {
+    if (ce?.draft) {
+      if (!draft || !confirm('從這次要存的照片裡移除這張？')) return;
+      const i = ce.index;
+      const [c] = draft.cover.splice(i, 1);
+      if (c && !c.id) URL.revokeObjectURL(c.url);
+      renderPrePhotos();
+      return draft.cover.length ? openDraftCoverEdit(Math.min(i, draft.cover.length - 1)) : closeOverlays();
+    }
     const p = ce && places.find(x => x.id === ce.placeId);
     if (!p || !confirm('刪除這張照片？')) return;
     const next = await removePhoto(p, 'cover', ce.id);
@@ -1432,7 +1477,14 @@ function bindEvents() {
       const [c] = draft.cover.splice(+del.dataset.preDel, 1);
       if (c && !c.id) URL.revokeObjectURL(c.url);
       renderPrePhotos();
+      return;
     }
+    const ed = e.target.closest('[data-pre-edit]');
+    if (ed) openDraftCoverEdit(+ed.dataset.preEdit);
+  };
+  $('#prePhotos').onkeydown = e => {
+    const ed = (e.key === 'Enter' || e.key === ' ') && e.target.closest('[data-pre-edit]');
+    if (ed) { e.preventDefault(); openDraftCoverEdit(+ed.dataset.preEdit); }
   };
   $('#prePhotoInput').onchange = e => { addPrePhotos([...e.target.files]); e.target.value = ''; };
   $('#memoryInput').onchange = e => { addPhotos([...e.target.files], 'photos'); e.target.value = ''; };
@@ -1510,7 +1562,7 @@ async function boot() {
 /* ---------- 自動更新 ----------
    iPhone 加到主畫面的 App 常常只是從背景叫回來、不會重新載入，所以：
    每次切回 App 都檢查有沒有新版；新版裝好就自動重新載入（正在看店家或填表單時，等離開 App 再載入）。 */
-const APP_VERSION = 'v1.10';
+const APP_VERSION = 'v1.11';
 let reloadPending = false;
 function reloadForUpdate() {
   const busy = draft || openDetailId || $$('.overlay').some(o => !o.classList.contains('hidden'));
