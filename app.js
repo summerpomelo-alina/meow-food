@@ -464,11 +464,42 @@ const EXTRACT_PROMPT = `這是使用者在 Instagram、Threads 或廣告上看�
 - ig_handle：截圖上看得到的「這家店」的 Instagram 帳號（只要 @ 後面那串英數字，例如 sunny_brunch.tw）。是發文者本人而非店家、或看不到就留空字串
 如果截圖跟餐廳或食物無關，is_restaurant 設為 false，其他欄位留空。`;
 
+// 呼叫 Claude Messages API（瀏覽器直接呼叫）。retry(text) 回傳 true 時，會用改過的 body 再送一次
+async function claudeRequest(body, { retry400 } = {}) {
+  const useFallback = body.model !== 'claude-haiku-5-5';
+  const headers = {
+    'content-type': 'application/json',
+    'x-api-key': settings.apiKey,
+    'anthropic-version': '2023-06-01',
+    'anthropic-dangerous-direct-browser-access': 'true',
+  };
+  if (useFallback) { body.fallbacks = 'default'; headers['anthropic-beta'] = 'server-side-fallback-2026-07-01'; }
+  const send = () => fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers, body: JSON.stringify(body) });
+
+  let res = await send();
+  for (let i = 0; i < 2 && res.status === 400; i++) {
+    const t = await res.clone().text();
+    if (useFallback && 'fallbacks' in body && /fallback/i.test(t)) {
+      // 若帳號不支援 fallbacks beta，拿掉再試一次
+      delete body.fallbacks; delete headers['anthropic-beta'];
+    } else if (!(retry400 && retry400(t))) break;
+    res = await send();
+  }
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try { const j = await res.json(); msg = j.error?.message || msg; } catch {}
+    if (res.status === 401) msg = 'API Key 不正確，請到設定檢查';
+    if (res.status === 429) msg = '請求太頻繁，稍等一下再試';
+    if (res.status === 529 || res.status >= 500) msg = 'Claude 暫時忙碌中，稍後再試';
+    const err = new Error(msg); err.status = res.status;
+    throw err;
+  }
+  return res.json();
+}
+
 async function analyzeScreenshot(base64, mediaType) {
-  const model = settings.model || 'claude-opus-5-5';
-  const useFallback = model !== 'claude-haiku-5-5';
-  const body = {
-    model,
+  const data = await claudeRequest({
+    model: settings.model || 'claude-opus-5-5',
     max_tokens: 8000,
     output_config: { effort: 'low', format: { type: 'json_schema', schema: EXTRACT_SCHEMA } },
     messages: [{
@@ -478,37 +509,169 @@ async function analyzeScreenshot(base64, mediaType) {
         { type: 'text', text: EXTRACT_PROMPT },
       ],
     }],
-  };
-  const headers = {
-    'content-type': 'application/json',
-    'x-api-key': settings.apiKey,
-    'anthropic-version': '2023-06-01',
-    'anthropic-dangerous-direct-browser-access': 'true',
-  };
-  if (useFallback) { body.fallbacks = 'default'; headers['anthropic-beta'] = 'server-side-fallback-2026-07-01'; }
-
-  let res = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers, body: JSON.stringify(body) });
-  // 若帳號不支援 fallbacks beta，拿掉再試一次
-  if (res.status === 400 && useFallback) {
-    const t = await res.clone().text();
-    if (/fallback/i.test(t)) {
-      delete body.fallbacks; delete headers['anthropic-beta'];
-      res = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers, body: JSON.stringify(body) });
-    }
-  }
-  if (!res.ok) {
-    let msg = `HTTP ${res.status}`;
-    try { const j = await res.json(); msg = j.error?.message || msg; } catch {}
-    if (res.status === 401) msg = 'API Key 不正確，請到設定檢查';
-    if (res.status === 429) msg = '請求太頻繁，稍等一下再試';
-    if (res.status === 529 || res.status >= 500) msg = 'Claude 暫時忙碌中，稍後再試';
-    throw new Error(msg);
-  }
-  const data = await res.json();
+  });
   if (data.stop_reason === 'refusal') throw new Error('這張圖無法解析，請手動輸入');
   const text = (data.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
   if (!text) throw new Error('沒有收到解析結果');
   return JSON.parse(text);
+}
+
+/* ---------- 幫舊的店家上網找 IG（Claude + 網路搜尋） ----------
+   網路搜尋的回答一定帶引用來源，不能和 JSON 格式限制一起用，所以請 Claude 最後輸出一段 JSON 再自己解析。 */
+const IG_FIND_PROMPT = p => `幫我找這家餐廳「官方」的 Instagram 帳號。
+
+店名：${p.name}
+地址：${p.address || '（沒有地址）'}
+分類：${catsOf(p).join('、')}
+${p.note ? `備註：${p.note}\n` : ''}
+規則：
+- 用網路搜尋找，例如搜尋「店名 + instagram」或「店名 + 地區 + IG」。
+- 要確定是「這一家店」的帳號：名稱、地點要對得上。有分店自己的帳號就用分店的，沒有就用品牌的。
+- 不要用美食部落客、網紅、媒體、粉絲的帳號，也不要猜或編造帳號名稱。
+- 找不到或沒把握，found 設成 false。
+
+最後一定要輸出一段 JSON（放在最後，不要有其他文字跟在後面）：
+{"found": true 或 false, "handle": "帳號（不含 @）", "confidence": "high" 或 "medium" 或 "low", "reason": "一句話說明怎麼確認是這家店"}`;
+
+function parseLastJSON(text) {
+  const fenced = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)].map(m => m[1]);
+  const cands = [...fenced.reverse()];
+  const i = text.lastIndexOf('{"found"') >= 0 ? text.lastIndexOf('{"found"') : text.lastIndexOf('{');
+  if (i >= 0) cands.push(text.slice(i, text.lastIndexOf('}') + 1));
+  for (const c of cands) { try { const j = JSON.parse(c.trim()); if (j && typeof j === 'object') return j; } catch {} }
+  return null;
+}
+
+async function findIG(p) {
+  const tool = { type: 'web_search_20260209', name: 'web_search', max_uses: 4 };
+  const body = {
+    model: settings.model || 'claude-opus-5-5',
+    max_tokens: 8000,
+    output_config: { effort: 'low' },
+    tools: [tool],
+    messages: [{ role: 'user', content: IG_FIND_PROMPT(p) }],
+  };
+  // 不支援新版網路搜尋（動態篩選）的帳號或模型：退回基本版
+  const retry400 = t => {
+    if (tool.type === 'web_search_20250305' || !/web_search|allowed_callers|tool/i.test(t)) return false;
+    tool.type = 'web_search_20250305'; return true;
+  };
+  let data, searches = 0, content = [];
+  for (let turn = 0; turn < 3; turn++) {
+    data = await claudeRequest(body, { retry400 });
+    searches += data.usage?.server_tool_use?.web_search_requests || 0;
+    content = [...content, ...(data.content || [])];
+    if (data.stop_reason !== 'pause_turn') break;
+    body.messages = [body.messages[0], { role: 'assistant', content }]; // 搜尋還沒做完，原封不動送回去繼續
+  }
+  if (data.stop_reason === 'refusal') throw new Error('Claude 無法處理這家');
+  const text = content.filter(b => b.type === 'text').map(b => b.text).join('');
+  const j = parseLastJSON(text);
+  if (!j) throw new Error('沒有收到結果');
+  const handle = String(j.handle || '').trim().replace(/^@/, '').replace(/^https?:\/\/(www\.)?instagram\.com\//i, '').replace(/[/?#].*$/, '');
+  const ok = j.found && /^[A-Za-z0-9._]{1,30}$/.test(handle);
+  return {
+    found: !!ok,
+    url: ok ? `https://www.instagram.com/${handle}/` : '',
+    confidence: ok ? (['high', 'medium', 'low'].includes(j.confidence) ? j.confidence : 'low') : '',
+    reason: String(j.reason || '').slice(0, 120),
+    searches,
+  };
+}
+
+/* 批次：沒有 IG 的店一家一家找，結果先存起來（中途關掉 App 也不會白花錢），使用者勾選確認後才寫進店家 */
+const IGF_KEY = 'meowfood.igfind.v1';
+let igf = loadJSON(IGF_KEY, {});           // { placeId: { sig, found, url, confidence, reason, pick, error } }
+let igfRun = null;                          // { stop, total, done }
+const igfSig = p => `${p.name}|${p.address || ''}`;
+const saveIgf = () => saveJSON(IGF_KEY, igf);
+const igfResult = p => { const r = igf[p.id]; return r && r.sig === igfSig(p) ? r : null; };
+const igfTodo = () => places.filter(p => !p.ig && !(igfResult(p) && !igfResult(p).error));
+
+async function runIgFind() {
+  if (igfRun) return;
+  if (!settings.apiKey) return toast('要先在上面填 Claude API Key 才能找', 3500);
+  const todo = igfTodo();
+  if (!todo.length) return renderIgFind();
+  const lo = (todo.length * 0.03).toFixed(2), hi = (todo.length * 0.1).toFixed(2);
+  if (!confirm(`要幫 ${todo.length} 家找 IG 嗎？\n\n大約花 US$${lo}–${hi}（用你的 API Key 計費）。\n找的時候讓 App 開著；中途關掉也沒關係，下次會從還沒找的繼續。`)) return;
+  const run = igfRun = { stop: false, total: todo.length, done: 0, queue: [...todo] };
+  renderIgFind();
+  let fatal = null;
+  const worker = async () => {
+    while (!run.stop && !fatal && run.queue.length) {
+      const p = run.queue.shift();
+      let r;
+      for (let attempt = 0; ; attempt++) {
+        try { r = await findIG(p); break; }
+        catch (e) {
+          if (e.status === 401) { fatal = e.message; r = null; break; }
+          if ((e.status === 429 || e.status >= 500) && attempt < 2) { await sleep(15000 * (attempt + 1)); continue; }
+          r = { error: e.message }; break;
+        }
+      }
+      if (!r) break;
+      const cur = places.find(x => x.id === p.id);
+      if (cur && !cur.ig) {
+        igf[p.id] = { sig: igfSig(cur), ...r, pick: r.found && r.confidence === 'high' };
+        saveIgf();
+      }
+      run.done++;
+      renderIgFind();
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  igfRun = null;
+  renderIgFind();
+  if (fatal) return toast(fatal, 4000);
+  const found = Object.values(igf).filter(r => r.found).length;
+  if (!run.stop) toast(`IG 找完了，找到 ${found} 家，到「設定」確認後存入`, 4500);
+}
+
+function renderIgFind() {
+  const intro = $('#igFindIntro'), box = $('#igFind');
+  const missing = places.filter(p => !p.ig);
+  const todo = igfTodo();
+  const rows = places.filter(p => !p.ig && igfResult(p)).map(p => ({ p, r: igfResult(p) }));
+  const sure = rows.filter(x => x.r.found && x.r.confidence === 'high');
+  const maybe = rows.filter(x => x.r.found && x.r.confidence !== 'high');
+  const none = rows.filter(x => !x.r.found && !x.r.error);
+  const errs = rows.filter(x => x.r.error);
+  intro.textContent = !missing.length ? '每一家都有 IG 連結了。'
+    : `有 ${missing.length} 家還沒有 IG 連結。${curCatName()}會用 Claude 上網搜尋每家的官方 IG，找完你勾選確認再存進去。每家大約 US$0.03–0.10（網路搜尋每次 US$0.01，加上模型費用，模型選 Haiku 最省）。`;
+  const btn = $('#btnIgFind');
+  btn.classList.toggle('hidden', !!igfRun);
+  $('#btnIgStop').classList.toggle('hidden', !igfRun);
+  btn.disabled = !todo.length;
+  btn.textContent = !todo.length ? (missing.length ? '都找過了' : '開始找') : rows.length ? `繼續找剩下的 ${todo.length} 家` : `開始找（${todo.length} 家）`;
+  if (!rows.length && !igfRun) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+  const row = ({ p, r }) => `<li>
+      <label class="igf-pick"><input type="checkbox" data-igf-pick="${p.id}" ${r.pick ? 'checked' : ''} aria-label="存入 ${esc(p.name)} 的 IG"></label>
+      <div class="igf-info"><b>${esc(p.name)}</b>
+        <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(igLabel(r.url))} ↗</a>
+        ${r.reason ? `<span class="muted small">${esc(r.reason)}</span>` : ''}</div>
+    </li>`;
+  const picked = rows.filter(x => x.r.found && x.r.pick).length;
+  box.innerHTML = `
+    ${igfRun ? `<p class="igf-progress"><span class="avatar" aria-hidden="true"></span>正在找… ${igfRun.done} / ${igfRun.total} 家${igfRun.stop ? '（找完這幾家就暫停）' : ''}</p>` : ''}
+    ${sure.length ? `<h4>找到了 <span class="muted small">${sure.length} 家・很有把握，已經幫你勾好</span></h4><ul class="igf-list">${sure.map(row).join('')}</ul>` : ''}
+    ${maybe.length ? `<h4>可能是 <span class="muted small">${maybe.length} 家・點連結看看，對的再勾</span></h4><ul class="igf-list">${maybe.map(row).join('')}</ul>` : ''}
+    ${none.length ? `<details class="igf-none"><summary>沒找到 ${none.length} 家</summary><p class="small muted">${none.map(x => esc(x.p.name)).join('、')}</p></details>` : ''}
+    ${errs.length ? `<p class="small danger">${errs.length} 家沒找成功（${esc(errs[0].r.error)}），按「繼續找」會再試一次。</p>` : ''}
+    ${!igfRun && (sure.length || maybe.length) ? `<button class="primary" id="btnIgApply" ${picked ? '' : 'disabled'}>存入勾選的 ${picked} 家</button>` : ''}
+    ${!igfRun ? `<button class="chip-btn igf-reset" id="btnIgReset">清除搜尋結果</button>` : ''}`;
+  box.classList.remove('hidden');
+}
+
+function applyIgFind() {
+  let n = 0;
+  for (const p of places) {
+    const r = igfResult(p);
+    if (!p.ig && r?.found && r.pick) { p.ig = r.url; delete igf[p.id]; n++; }
+  }
+  if (!n) return;
+  savePlaces(); saveIgf(); renderAll(); renderIgFind();
+  toast(`已幫 ${n} 家存好 IG 連結`);
 }
 
 /* ---------- 圖片處理 ---------- */
@@ -1482,6 +1645,7 @@ function openSettings() {
     <label><span class="avatar" style="--head:url('assets/cats/${t.id}-head.jpg')"></span>
     <input data-catname="${i}" maxlength="8" value="${esc(settings.catNames[i] || t.name)}" aria-label="第 ${i + 1} 隻貓的名字"></label>`).join('');
   updateNotifyState();
+  renderIgFind();
   openSheet('sheetSettings');
 }
 function updateNotifyState() {
@@ -1684,6 +1848,25 @@ function bindEvents() {
     const ok = await showSystemNotification(`${curCatName()}提醒你`, '現在離這家口袋名單很近，可以進去吃。');
     toast(ok ? '已送出系統通知' : '（App 內提示）現在離這家口袋名單很近，可以進去吃。');
   };
+  $('#btnIgFind').onclick = () => {
+    // 先把剛輸入、還沒按「儲存設定」的 API Key 和模型帶進來
+    const k = $('#apiKey').value.trim();
+    if (k && k !== settings.apiKey) { settings.apiKey = k; settings.model = $('#modelSel').value; saveSettings(); }
+    runIgFind();
+  };
+  $('#btnIgStop').onclick = () => { if (igfRun) { igfRun.stop = true; igfRun.queue.length = 0; renderIgFind(); } };
+  $('#igFind').onclick = e => {
+    if (e.target.id === 'btnIgApply') return applyIgFind();
+    if (e.target.id === 'btnIgReset') {
+      if (!confirm('清除所有搜尋結果？（已經存進店家的 IG 不會被刪掉）')) return;
+      igf = {}; saveIgf(); renderIgFind();
+    }
+  };
+  $('#igFind').onchange = e => {
+    const c = e.target.closest('[data-igf-pick]'); if (!c) return;
+    const r = igf[c.dataset.igfPick]; if (!r) return;
+    r.pick = c.checked; saveIgf(); renderIgFind();
+  };
   $('#btnExport').onclick = exportData;
   $('#importFile').onchange = e => { if (e.target.files[0]) importData(e.target.files[0]); e.target.value = ''; };
 
@@ -1734,7 +1917,7 @@ async function boot() {
 /* ---------- 自動更新 ----------
    iPhone 加到主畫面的 App 常常只是從背景叫回來、不會重新載入，所以：
    每次切回 App 都檢查有沒有新版；新版裝好就自動重新載入（正在看店家或填表單時，等離開 App 再載入）。 */
-const APP_VERSION = 'v1.12';
+const APP_VERSION = 'v1.13';
 let reloadPending = false;
 function reloadForUpdate() {
   const busy = draft || openDetailId || $$('.overlay').some(o => !o.classList.contains('hidden'));

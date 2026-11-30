@@ -372,6 +372,24 @@ a.pop-btn.ig { display: inline-block; text-decoration: none; background: transpa
 .dup-report p { margin: 0 0 8px; }
 .dup-list.group { padding: 10px 0; border-top: 1px dashed var(--line); }
 
+/* 自動補 IG 連結 */
+.ig-find { margin-top: 10px; }
+.ig-find h4 { margin: 14px 0 4px; font-size: .92rem; }
+.ig-find h4 .small { font-family: var(--sans); font-weight: 400; }
+.igf-progress { display: flex; align-items: center; gap: 10px; margin: 4px 0; font-size: .88rem; }
+.igf-progress .avatar { width: 30px; height: 30px; flex: none; }
+.igf-list { list-style: none; margin: 0; padding: 0; }
+.igf-list li { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px dashed var(--line); }
+.igf-pick { flex: none; padding-top: 2px; }
+.igf-pick input { width: 20px; height: 20px; accent-color: var(--accent); margin: 0; }
+.igf-info { flex: 1; min-width: 0; display: grid; gap: 2px; overflow-wrap: anywhere; }
+.igf-info b { font-family: var(--serif); }
+.igf-info a { color: var(--accent); text-decoration: none; font-size: .88rem; }
+.igf-none { margin-top: 12px; font-size: .88rem; }
+.igf-none summary { cursor: pointer; color: var(--ink-soft); }
+.igf-none p { margin: 6px 0 0; }
+.igf-reset { margin-top: 12px; }
+
 /* 新增時的拜訪前照片：可左右滑的一排小圖 */
 .pre-photos {
   display: flex; gap: 8px; overflow-x: auto; overflow-y: hidden; padding: 2px 0 4px;
