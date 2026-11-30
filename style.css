@@ -135,6 +135,62 @@ main { max-width: 720px; margin: 0 auto; padding: 14px 16px 0; }
   font-size: .72rem; border: 1px solid var(--line); color: var(--ink-soft);
 }
 
+/* 地圖上方的地點搜尋 */
+.map-search {
+  display: flex; align-items: center; gap: 6px; margin: 0 0 6px; min-width: 0;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--paper); padding: 4px 4px 4px 10px;
+}
+.map-search:focus-within { border-color: var(--accent); }
+.map-search > svg { flex: none; width: 18px; height: 18px; color: var(--ink-soft); }
+.map-search input {
+  flex: 1; min-width: 0; border: none; background: none; outline: none; padding: 6px 2px;
+  font-size: 16px; /* 16px 避免 iOS 自動放大 */ color: var(--ink); -webkit-appearance: none; appearance: none;
+}
+.map-search input::-webkit-search-cancel-button { display: none; }
+.map-search input::placeholder { color: var(--ink-soft); opacity: .8; }
+.ms-clear {
+  flex: none; width: 28px; height: 28px; border: none; border-radius: 50%; background: var(--bg-deep);
+  color: var(--ink-soft); font-size: 1.05rem; line-height: 1; cursor: pointer; padding: 0 0 2px;
+}
+.ms-go {
+  flex: none; border: none; border-radius: 8px; background: var(--accent); color: var(--accent-ink);
+  font-family: var(--serif); font-weight: 700; padding: 7px 14px; cursor: pointer; min-width: 46px;
+}
+.ms-go:disabled { opacity: .6; }
+.map-search + #map ~ .map-tools { top: 62px; }
+.area-pin {
+  width: 30px; height: 30px; border-radius: 50%; background: var(--ink); border: 3px solid var(--paper);
+  box-shadow: 0 2px 8px rgba(0,0,0,.3); display: grid; place-items: center; animation: areaPulse 2s ease-out infinite;
+}
+.area-pin i { width: 8px; height: 8px; border-radius: 50%; background: var(--paper); }
+@keyframes areaPulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ink) 35%, transparent), 0 2px 8px rgba(0,0,0,.3); } 100% { box-shadow: 0 0 0 14px transparent, 0 2px 8px rgba(0,0,0,.3); } }
+
+/* 搜尋地點附近的口袋名單 */
+.area-panel {
+  margin-top: 14px; padding: 12px 14px; border-radius: var(--radius);
+  background: var(--paper); border: 1px solid var(--line); border-left: 4px solid var(--ink);
+  animation: rise .35s ease-out; min-width: 0;
+}
+.ap-head { display: flex; align-items: flex-start; gap: 10px; }
+.ap-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ap-title b { display: block; font-family: var(--serif); }
+.ap-title .small { display: block; margin-top: 2px; }
+.ap-x { flex: none; width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 50%; background: none; color: var(--ink-soft); font-size: 1.05rem; line-height: 1; cursor: pointer; padding: 0 0 2px; }
+.ap-count { margin: 10px 0 6px; }
+.ap-count b { font-family: var(--serif); color: var(--accent); font-size: 1.05rem; }
+.ap-more { margin: 6px 0 0; }
+.ap-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.ap-list li + li { border-top: 1px dashed var(--line); }
+.ap-item {
+  width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; align-items: baseline;
+  border: none; background: none; padding: 8px 0; text-align: left; cursor: pointer; color: var(--ink);
+}
+.ap-name { font-family: var(--serif); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ap-dist { grid-column: 2; grid-row: 1 / span 2; align-self: center; font-size: .8rem; color: var(--accent); white-space: nowrap; }
+.ap-meta { font-size: .75rem; color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ap-alts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.ap-alts .chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+
 /* 地圖標記：分類第一個字 */
 .pin { position: relative; width: 34px; height: 42px; }
 .pin .b {
@@ -154,6 +210,7 @@ main { max-width: 720px; margin: 0 auto; padding: 14px 16px 0; }
 .leaflet-popup-content { margin: 10px 14px; font-size: .88rem; color: var(--ink); }
 .leaflet-popup-content b { font-family: var(--serif); }
 .pop-btn { margin-top: 6px; border: none; border-radius: 999px; background: var(--accent); color: var(--accent-ink); padding: 4px 12px; cursor: pointer; }
+a.pop-btn.ig { display: inline-block; text-decoration: none; background: transparent; color: var(--ink); border: 1px solid var(--line); padding: 3px 11px; font-size: inherit; }
 
 /* ----- 附近提醒 ----- */
 .nearby {
@@ -462,6 +519,15 @@ main { max-width: 720px; margin: 0 auto; padding: 14px 16px 0; }
 }
 
 .d-addr { margin-top: 10px; font-size: .9rem; color: var(--ink-soft); }
+.d-ig {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%; margin-top: 8px;
+  padding: 5px 12px 5px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--paper);
+  color: var(--ink); text-decoration: none; font-size: .88rem; cursor: pointer;
+}
+.d-ig svg { flex: none; width: 18px; height: 18px; color: var(--accent); }
+.d-ig span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.d-ig small { flex: none; color: var(--ink-soft); }
+.d-ig.add { border-style: dashed; color: var(--ink-soft); font-family: inherit; }
 .d-section { margin-top: 22px; }
 .d-section h4 { margin: 0 0 8px; font-size: .98rem; display: flex; align-items: baseline; gap: 8px; }
 .d-section h4 .en { font-size: .85rem; font-weight: 500; }

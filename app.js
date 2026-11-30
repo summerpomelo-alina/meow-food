@@ -47,7 +47,38 @@ function distM(a, b) {
   const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(h));
 }
-const fmtDist = m => m < 1000 ? `${Math.round(m / 10) * 10} 公尺` : `${(m / 1000).toFixed(1)} 公里`;
+/* IG 連結：接受完整網址、分享時整段文字裡的網址、或 @帳號；回傳 '' (空白) / 網址 / null (看不懂) */
+function normIG(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const m = s.match(/(?:https?:\/\/)?(?:[\w-]+\.)?(?:instagram\.com|instagr\.am)\/[^\s"'<>]*/i);
+  if (m) {
+    try {
+      const u = new URL(/^https?:/i.test(m[0]) ? m[0] : 'https://' + m[0]);
+      u.protocol = 'https:';
+      for (const k of [...u.searchParams.keys()]) if (/^(igsh|igshid|utm_)/i.test(k)) u.searchParams.delete(k);
+      return u.toString();
+    } catch { return null; }
+  }
+  const h = s.replace(/^@/, '');
+  if (/^[A-Za-z0-9._]{1,30}$/.test(h)) return `https://www.instagram.com/${h}/`;
+  const any = s.match(/https?:\/\/[^\s"'<>]+/i); // 其他連結（例如 Threads）也收
+  if (any) { try { return new URL(any[0]).toString(); } catch {} }
+  return null;
+}
+// 顯示用：帳號顯示 @帳號，貼文顯示「IG 貼文」
+function igLabel(u) {
+  try {
+    const x = new URL(u);
+    if (!/instagram\.com|instagr\.am/.test(x.hostname)) return x.hostname.replace(/^www\./, '');
+    const seg = x.pathname.split('/').filter(Boolean);
+    if (!seg.length) return 'Instagram';
+    if (['p', 'reel', 'reels', 'tv'].includes(seg[0])) return 'IG 貼文';
+    if (seg[0] === 'stories' && seg[1]) return '@' + seg[1];
+    return '@' + seg[0];
+  } catch { return 'IG'; }
+}
+const fmtDist = m =>m < 1000 ? `${Math.round(m / 10) * 10} 公尺` : `${(m / 1000).toFixed(1)} 公里`;
 
 /* ---------- 儲存 ---------- */
 function loadJSON(key, fallback) {
@@ -180,7 +211,7 @@ function renderMarkers() {
       iconSize: [34, 42], iconAnchor: [5, 40], popupAnchor: [12, -36],
     });
     const m = L.marker([p.lat, p.lng], { icon }).addTo(markerLayer);
-    m.bindPopup(`<b>${esc(p.name)}</b><br><small>${esc(catsOf(p).join('・'))}${p.visited ? '・去過' : ''}</small><br><button class="pop-btn" data-open="${p.id}">查看</button>`);
+    m.bindPopup(`<b>${esc(p.name)}</b><br><small>${esc(catsOf(p).join('・'))}${p.visited ? '・去過' : ''}</small><br><button class="pop-btn" data-open="${p.id}">查看</button>${p.ig ? ` <a class="pop-btn ig" href="${esc(p.ig)}" target="_blank" rel="noopener">IG</a>` : ''}`);
     markerById.set(p.id, m);
   }
 }
@@ -206,6 +237,123 @@ function fitAll() {
   if (pts.length === 0) return map.setView(DEFAULT_CENTER, 13);
   if (pts.length === 1) return map.setView(pts[0], 15);
   map.fitBounds(pts, { padding: [40, 40], maxZoom: 16 });
+}
+
+/* =========================================================
+   搜尋地點：例如規劃旅行時，看看目的地附近有哪些口袋名單
+   ========================================================= */
+let area = null;               // { lat, lng, label, sub, alts }
+let areaMarker = null, areaCircle = null;
+const COORD_RE = /^\s*(-?\d{1,2}(?:\.\d+)?)\s*[,，\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*$/;
+
+function hitLabel(h) {
+  const parts = String(h.display_name || '').split(/,\s*/).filter(Boolean);
+  const label = h.name || parts[0] || '搜尋的地點';
+  const sub = parts.filter(x => x !== label && !/^\d{3,6}$/.test(x)).slice(0, 3).join('・');
+  return { label, sub };
+}
+
+async function searchPlaces(q) {
+  const m = q.match(COORD_RE);
+  if (m && Math.abs(+m[1]) <= 90 && Math.abs(+m[2]) <= 180)
+    return [{ lat: +m[1], lng: +m[2], label: `${(+m[1]).toFixed(5)}, ${(+m[2]).toFixed(5)}`, sub: '座標' }];
+  const p = { address: q };
+  const tw = !!twCityOf(p) && !isOverseas(p);
+  // 台灣地址：只找台灣、門牌找不到就退一步找路名或行政區；其他（國外、地標）：全世界找，偏向目前地圖看的範圍
+  const cands = tw ? addressCandidates(p) : [[q, false]];
+  let view = '';
+  if (!tw && map) { const b = map.getBounds(); view = `&viewbox=${b.getWest()},${b.getNorth()},${b.getEast()},${b.getSouth()}&bounded=0`; }
+  for (let i = 0; i < cands.length; i++) {
+    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&accept-language=zh-TW${tw ? '&countrycodes=tw' : view}&q=${encodeURIComponent(cands[i][0])}`;
+    const r = await fetch(url, { headers: { Accept: 'application/json' } });
+    if (!r.ok) throw new Error(r.status === 429 ? '查詢太頻繁，稍等一下再試' : '地圖搜尋暫時連不上');
+    let hits = await r.json();
+    if (tw) hits = hits.filter(h => plausible(p, h));
+    const out = [];
+    for (const h of hits) {
+      const pt = { lat: +h.lat, lng: +h.lon };
+      if (out.some(o => distM(o, pt) < 150)) continue;
+      out.push({ ...pt, ...hitLabel(h), approx: cands[i][1] });
+    }
+    if (out.length) return out;
+    if (i < cands.length - 1) await sleep(1100); // Nominatim 每秒最多 1 次
+  }
+  return [];
+}
+
+async function runMapSearch(e) {
+  e?.preventDefault();
+  const inp = $('#mapQuery');
+  const q = inp.value.trim();
+  if (!q) return inp.focus();
+  if (!map) return toast('地圖還沒載入（需要網路）');
+  inp.blur();
+  const btn = $('#mapGo');
+  btn.disabled = true; btn.textContent = '…';
+  try {
+    const hits = await searchPlaces(q);
+    if (!hits.length) return toast('找不到這個地方，換個寫法或加上城市名試試', 4000);
+    showArea(hits[0], hits.slice(1));
+  } catch (err) {
+    console.warn('map search', err);
+    toast(err.message || '搜尋失敗，請再試一次');
+  } finally {
+    btn.disabled = false; btn.textContent = '找';
+  }
+}
+
+function showArea(hit, alts = []) {
+  area = { ...hit, alts };
+  const ll = [hit.lat, hit.lng];
+  const r = settings.radiusKm * 1000;
+  if (!areaMarker) {
+    areaMarker = L.marker(ll, { icon: L.divIcon({ className: '', html: '<div class="area-pin"><i></i></div>', iconSize: [30, 30], iconAnchor: [15, 15] }), zIndexOffset: 900, keyboard: false }).addTo(map);
+    areaCircle = L.circle(ll, { radius: r, weight: 1.5, dashArray: '2 6', interactive: false }).addTo(map);
+  } else { areaMarker.setLatLng(ll); areaCircle.setLatLng(ll); areaCircle.setRadius(r); }
+  const ink = getComputedStyle(document.documentElement).getPropertyValue('--ink').trim() || '#4A3F35';
+  areaCircle.setStyle({ color: ink, fillColor: ink, fillOpacity: .04 });
+  areaMarker.bindTooltip(esc(hit.label), { direction: 'top', offset: [0, -14] });
+  map.fitBounds(areaCircle.getBounds(), { padding: [12, 12] });
+  $('#mapClear').classList.remove('hidden');
+  renderAreaPanel();
+}
+
+function clearArea() {
+  area = null;
+  areaMarker?.remove(); areaCircle?.remove(); areaMarker = areaCircle = null;
+  $('#mapQuery').value = '';
+  $('#mapClear').classList.add('hidden');
+  renderAreaPanel();
+}
+
+function renderAreaPanel() {
+  const el = $('#areaPanel');
+  if (!area) { el.classList.add('hidden'); el.innerHTML = ''; return; }
+  if (areaCircle) areaCircle.setRadius(settings.radiusKm * 1000);
+  const r = settings.radiusKm * 1000;
+  const all = visiblePlaces().filter(hasLoc).map(p => ({ p, d: distM(area, p) })).sort((a, b) => a.d - b.d);
+  const near = all.filter(x => x.d <= r);
+  const filtered = visiblePlaces().length !== places.length;
+  const SHOW = 8;
+  const row = ({ p, d }) => `<li><button class="ap-item" data-open="${p.id}">
+      <span class="ap-name">${esc(p.name)}</span>
+      <span class="ap-meta">${esc(catsOf(p).join('・'))}${p.visited ? '・去過' : ''}${p.ig ? '・IG' : ''}</span>
+      <span class="ap-dist">${fmtDist(d)}</span></button></li>`;
+  el.innerHTML = `
+    <div class="ap-head">
+      <div class="ap-title"><b>「${esc(area.label)}」附近</b>
+        ${area.sub ? `<span class="small muted">${esc(area.sub)}${area.approx ? '（找不到門牌，標在大概位置）' : ''}</span>` : ''}</div>
+      <button class="ap-x" data-area-clear aria-label="關閉搜尋結果">×</button>
+    </div>
+    ${near.length
+      ? `<p class="small ap-count">方圓 ${settings.radiusKm} 公里內有 <b>${near.length}</b> 家${filtered ? '（依目前的篩選）' : ''}口袋名單：</p>
+         <ul class="ap-list">${near.slice(0, SHOW).map(row).join('')}</ul>
+         ${near.length > SHOW ? `<p class="small muted ap-more">還有 ${near.length - SHOW} 家，地圖上都標出來了</p>` : ''}`
+      : `<p class="small ap-count">方圓 ${settings.radiusKm} 公里內還沒有${filtered ? '符合篩選的' : ''}口袋名單。</p>
+         ${all.length ? `<p class="small muted ap-more">最近的一家：</p><ul class="ap-list">${row(all[0])}</ul>` : ''}`}
+    ${area.alts.length ? `<div class="ap-alts"><span class="small muted">不是這裡？</span>
+      ${area.alts.map((a, i) => `<button class="chip" data-area-alt="${i}">${esc(a.label)}${a.sub ? `<span class="n">${esc(a.sub.split('・').slice(-1)[0])}</span>` : ''}</button>`).join('')}</div>` : ''}`;
+  el.classList.remove('hidden');
 }
 
 /* =========================================================
@@ -300,8 +448,9 @@ const EXTRACT_SCHEMA = {
     category: { type: 'string', enum: CATS },
     dishes: { type: 'array', items: { type: 'string' } },
     note: { type: 'string' },
+    ig_handle: { type: 'string' },
   },
-  required: ['is_restaurant', 'name', 'branch', 'address', 'category', 'dishes', 'note'],
+  required: ['is_restaurant', 'name', 'branch', 'address', 'category', 'dishes', 'note', 'ig_handle'],
   additionalProperties: false,
 };
 
@@ -312,6 +461,7 @@ const EXTRACT_PROMPT = `這是使用者在 Instagram、Threads 或廣告上看�
 - category：從清單中選最接近的一個：${CATS.join('、')}
 - dishes：截圖中提到或看得到的招牌品項名稱，最多 6 個，用簡短名稱
 - note：一句話重點（例如營業時間、價位、要不要訂位），沒有就留空字串
+- ig_handle：截圖上看得到的「這家店」的 Instagram 帳號（只要 @ 後面那串英數字，例如 sunny_brunch.tw）。是發文者本人而非店家、或看不到就留空字串
 如果截圖跟餐廳或食物無關，is_restaurant 設為 false，其他欄位留空。`;
 
 async function analyzeScreenshot(base64, mediaType) {
@@ -571,6 +721,7 @@ function renderAll() {
   renderList();
   renderMarkers();
   renderNearbyBanner(nearbyList());
+  renderAreaPanel();
 }
 
 /* =========================================================
@@ -669,6 +820,7 @@ function openEdit(p = null) {
   $('#editTitle').textContent = p ? '編輯店家' : '新增口袋名單';
   if (p) {
     f.elements.name.value = p.name || ''; f.elements.address.value = p.address || ''; f.elements.note.value = p.note || '';
+    f.elements.ig.value = p.ig || '';
     (p.items || []).forEach((it, i) => { if (f.elements['item' + i]) f.elements['item' + i].value = it || ''; });
   }
   setDropState(false);
@@ -770,6 +922,8 @@ async function handleImageFile(file) {
     if (r.address) f.elements.address.value = r.address;
     if (r.category && !draft.categories.includes(r.category)) { draft.categories.push(r.category); renderCatPicker(); }
     if (r.note && !f.elements.note.value) f.elements.note.value = r.note;
+    const handle = String(r.ig_handle || '').trim().replace(/^@/, '');
+    if (handle && !f.elements.ig.value.trim() && normIG(handle)) f.elements.ig.value = '@' + handle;
     checkDraftDup();
     draft.suggestions = (r.dishes || []).filter(Boolean).slice(0, 6);
     renderSuggestions();
@@ -886,6 +1040,8 @@ async function saveEdit(e) {
   if (!name) return toast('請填店名');
   const items = [0, 1, 2].map(i => f.elements['item' + i].value.trim());
   const address = f.elements.address.value.trim();
+  const ig = normIG(f.elements.ig.value);
+  if (ig === null) { f.elements.ig.focus(); return toast('IG 連結看不懂，請貼上 instagram.com 的網址或 @帳號', 4000); }
   let p = d.id && places.find(x => x.id === d.id);
   const isNew = !p;
   if (isNew) {
@@ -915,6 +1071,7 @@ async function saveEdit(e) {
   }
   Object.assign(p, { name, address, items, note: f.elements.note.value.trim(), categories: d.categories.length ? [...d.categories] : ['其他'], want: d.want, cover });
   p.category = p.categories[0];
+  if (ig) p.ig = ig; else delete p.ig;
   if (p.coverPos) for (const id of removed) delete p.coverPos[id];
   for (const c of d.cover) {
     const id = c.id || c.savedId;
@@ -1010,6 +1167,9 @@ function renderDetail(p, { coverAt = 0 } = {}) {
     <div class="d-addr">${esc(p.address || '沒有地址')}
       ${!hasLoc(p) ? '<br><small class="danger">還沒有地圖位置（可以編輯地址寫完整一點）</small>'
         : p.geoSource === 'approx' ? '<br><small>地圖位置是約略的（找不到門牌，用路名或店名估的）</small>' : ''}</div>
+    ${p.ig
+      ? `<a class="d-ig" href="${esc(p.ig)}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-ig" /></svg><span>${esc(igLabel(p.ig))}</span><small>打開 IG ↗</small></a>`
+      : `<button class="d-ig add" data-act="addIG"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-ig" /></svg><span>補上 IG 連結</span></button>`}
     <div class="row">
       <a class="secondary" href="https://www.google.com/maps/search/?api=1&query=${mapsQ}" target="_blank" rel="noopener">導航</a>
       ${hasLoc(p) ? `<button class="secondary" data-act="show">地圖上看</button>` : ''}
@@ -1084,6 +1244,7 @@ function renderDetail(p, { coverAt = 0 } = {}) {
     if (act === 'addCover') { $('#coverInput').click(); }
     if (act === 'editCover') openCoverEdit(p, coverCur);
     if (act === 'edit') openEdit(p);
+    if (act === 'addIG') { openEdit(p); const inp = $('#editForm').elements.ig; inp.focus(); inp.scrollIntoView({ block: 'center' }); }
     if (act === 'delete') {
       const allIds = [...p.cover, ...p.photos];
       if (!confirm(`確定要把「${p.name}」從口袋拿出來嗎？${allIds.length ? `\n（${allIds.length} 張照片也會一起刪除）` : ''}`)) return;
@@ -1387,6 +1548,17 @@ function bindEvents() {
   $('#btnSettings').onclick = openSettings;
   $('#btnLocate').onclick = startWatch;
   $('#btnFitAll').onclick = fitAll;
+  $('#mapSearch').onsubmit = runMapSearch;
+  $('#mapQuery').oninput = e => { if (!area) $('#mapClear').classList.toggle('hidden', !e.target.value); };
+  $('#mapClear').onclick = () => { clearArea(); $('#mapQuery').focus(); };
+  $('#areaPanel').onclick = e => {
+    if (e.target.closest('[data-area-clear]')) return clearArea();
+    const alt = e.target.closest('[data-area-alt]');
+    if (alt && area) {
+      const i = +alt.dataset.areaAlt, { alts, ...cur } = area;
+      showArea(alts[i], [cur, ...alts.filter((_, k) => k !== i)]);
+    }
+  };
   $('#backdrop').onclick = () => { draft = null; closeSheets(); };
   enableSwipeToClose($('#sheetEdit'), { fromBody: false });
   enableSwipeToClose($('#sheetDetail'));
@@ -1562,7 +1734,7 @@ async function boot() {
 /* ---------- 自動更新 ----------
    iPhone 加到主畫面的 App 常常只是從背景叫回來、不會重新載入，所以：
    每次切回 App 都檢查有沒有新版；新版裝好就自動重新載入（正在看店家或填表單時，等離開 App 再載入）。 */
-const APP_VERSION = 'v1.11';
+const APP_VERSION = 'v1.12';
 let reloadPending = false;
 function reloadForUpdate() {
   const busy = draft || openDetailId || $$('.overlay').some(o => !o.classList.contains('hidden'));
