@@ -357,6 +357,9 @@ a.pop-btn.ig { display: inline-block; text-decoration: none; background: transpa
 .ai-status.err { border-color: #C9907E; }
 .ai-status.ok { border-color: var(--accent); }
 .ai-status .avatar { width: 34px; height: 34px; animation: nod 1.2s ease-in-out infinite; }
+.ai-status .avatar { flex-shrink: 0; }
+.ai-msg { display: grid; gap: 8px; justify-items: start; min-width: 0; }
+.shot-btn { font-size: .86rem; padding: 6px 14px; }
 @keyframes nod { 50% { transform: rotate(-10deg) translateY(-2px); } }
 
 /* 表單 */
