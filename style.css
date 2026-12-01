@@ -325,6 +325,23 @@ a.pop-btn.ig { display: inline-block; text-decoration: none; background: transpa
 .sheet-head h2 { margin: 0; font-size: 1.15rem; }
 .sheet-body { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 12px 16px calc(24px + var(--safe-b)); -webkit-overflow-scrolling: touch; }
 
+/* 貼上 IG 連結，自動填好 */
+.ig-import { border: 1px dashed var(--ink-soft); border-radius: var(--radius); background: var(--paper); padding: 14px 12px; }
+.ig-import-head { display: flex; align-items: center; gap: 10px; }
+.ig-import-head .avatar { width: 44px; height: 44px; flex-shrink: 0; }
+.ig-import-head b { display: block; font-family: var(--serif); }
+.ig-import-row { display: flex; gap: 8px; margin-top: 10px; }
+.ig-import-row input {
+  flex: 1; min-width: 0; font-size: 16px; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--line); background: #fff; color: var(--ink); outline: none;
+}
+.ig-import-row input:focus { border-color: var(--accent); }
+.ig-import-go {
+  flex-shrink: 0; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink);
+  border-radius: 10px; padding: 0 16px; font-family: var(--serif); font-weight: 700; font-size: .95rem; cursor: pointer;
+}
+.ig-import-go:disabled { opacity: .55; }
+
 /* 上傳區 */
 .drop {
   display: block; position: relative; border: 1px dashed var(--ink-soft); border-radius: var(--radius); background: var(--paper);
@@ -440,6 +457,10 @@ a.pop-btn.ig { display: inline-block; text-decoration: none; background: transpa
 }
 .primary { width: 100%; margin-top: 20px; background: var(--accent); color: var(--accent-ink); border: 1px solid var(--accent); font-family: var(--serif); font-weight: 700; font-size: 1rem; letter-spacing: .12em; }
 .primary:disabled { opacity: .55; }
+.remove-place {
+  display: block; width: 100%; margin-top: 12px; padding: 12px; border: none; background: transparent;
+  color: #A4553E; font-size: .92rem; cursor: pointer; text-decoration: underline; text-underline-offset: 3px;
+}
 .secondary { background: var(--paper); border: 1px solid var(--line); color: var(--ink); flex: 1; font-size: .9rem; }
 .as-btn { text-align: center; }
 .danger { color: #A4553E; }
@@ -455,6 +476,10 @@ a.pop-btn.ig { display: inline-block; text-decoration: none; background: transpa
 /* 詳情 */
 .detail-body { padding-top: 0; }
 .d-name { margin: 14px 0 8px; font-size: 1.3rem; line-height: 1.35; }
+.d-head { display: flex; align-items: flex-start; gap: 10px; }
+.d-head .d-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.d-head-act { display: flex; gap: 6px; margin-top: 18px; flex-shrink: 0; }
+.chip-btn.remove { border-color: #C9907E; color: #A4553E; }
 
 /* 封面照片：全幅、左右滑 */
 .cover { position: relative; margin: 0 -16px; background: var(--bg-deep); }
