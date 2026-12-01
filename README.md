@@ -10,8 +10,8 @@
 
 改完檔案後，更新版本號：
 
-- `sw.js` 第一行的 `meowfood-v15` 數字加 1
-- `app.js` 的 `APP_VERSION`、`index.html` 裡的 `?v=1.13` 和設定頁底部的版本號，改成新版本
+- `sw.js` 第一行的 `meowfood-v16` 數字加 1
+- `app.js` 的 `APP_VERSION`、`index.html` 裡的 `?v=1.14` 和設定頁底部的版本號，改成新版本
 
 然後：
 

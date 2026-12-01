@@ -448,9 +448,9 @@ const EXTRACT_SCHEMA = {
     category: { type: 'string', enum: CATS },
     dishes: { type: 'array', items: { type: 'string' } },
     note: { type: 'string' },
-    ig_handle: { type: 'string' },
+    ig_url: { type: 'string' },
   },
-  required: ['is_restaurant', 'name', 'branch', 'address', 'category', 'dishes', 'note', 'ig_handle'],
+  required: ['is_restaurant', 'name', 'branch', 'address', 'category', 'dishes', 'note', 'ig_url'],
   additionalProperties: false,
 };
 
@@ -461,7 +461,7 @@ const EXTRACT_PROMPT = `這是使用者在 Instagram、Threads 或廣告上看�
 - category：從清單中選最接近的一個：${CATS.join('、')}
 - dishes：截圖中提到或看得到的招牌品項名稱，最多 6 個，用簡短名稱
 - note：一句話重點（例如營業時間、價位、要不要訂位），沒有就留空字串
-- ig_handle：截圖上看得到的「這家店」的 Instagram 帳號（只要 @ 後面那串英數字，例如 sunny_brunch.tw）。是發文者本人而非店家、或看不到就留空字串
+- ig_url：只有截圖上「清楚看得到完整的 instagram.com 網址」（例如網址列或文字中的連結）而且是這家店的，才填那串完整網址；只看到 @帳號、或不確定就留空字串
 如果截圖跟餐廳或食物無關，is_restaurant 設為 false，其他欄位留空。`;
 
 // 呼叫 Claude Messages API（瀏覽器直接呼叫）。retry(text) 回傳 true 時，會用改過的 body 再送一次
@@ -1085,8 +1085,10 @@ async function handleImageFile(file) {
     if (r.address) f.elements.address.value = r.address;
     if (r.category && !draft.categories.includes(r.category)) { draft.categories.push(r.category); renderCatPicker(); }
     if (r.note && !f.elements.note.value) f.elements.note.value = r.note;
-    const handle = String(r.ig_handle || '').trim().replace(/^@/, '');
-    if (handle && !f.elements.ig.value.trim() && normIG(handle)) f.elements.ig.value = '@' + handle;
+    // 只有截圖上真的有 instagram.com 網址才填；只有 @帳號就留空，讓使用者自己貼連結
+    const igRaw = String(r.ig_url || '').trim();
+    const igUrl = /instagram\.com\/|instagr\.am\//i.test(igRaw) ? normIG(igRaw) : '';
+    if (igUrl && !f.elements.ig.value.trim()) f.elements.ig.value = igUrl;
     checkDraftDup();
     draft.suggestions = (r.dishes || []).filter(Boolean).slice(0, 6);
     renderSuggestions();
@@ -1917,7 +1919,7 @@ async function boot() {
 /* ---------- 自動更新 ----------
    iPhone 加到主畫面的 App 常常只是從背景叫回來、不會重新載入，所以：
    每次切回 App 都檢查有沒有新版；新版裝好就自動重新載入（正在看店家或填表單時，等離開 App 再載入）。 */
-const APP_VERSION = 'v1.13';
+const APP_VERSION = 'v1.14';
 let reloadPending = false;
 function reloadForUpdate() {
   const busy = draft || openDetailId || $$('.overlay').some(o => !o.classList.contains('hidden'));
