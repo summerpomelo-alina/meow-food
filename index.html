@@ -25,7 +25,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@1,500&family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@500;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-  <link rel="stylesheet" href="style.css?v=1.17" />
+  <link rel="stylesheet" href="style.css?v=1.18" />
 </head>
 <body>
   <!-- ===== 頂部 ===== -->
@@ -103,7 +103,7 @@
         <div class="body-img" role="img" aria-label="家裡的貓"></div>
         <figcaption>口袋還是空的</figcaption>
       </figure>
-      <p class="muted">看到想吃的店，複製 IG 連結、截一張圖，按右下角「新增」就收進來。</p>
+      <p class="muted">看到想吃的店，截一張圖，按右下角「新增」上傳就收進來。</p>
     </div>
   </main>
 
@@ -127,19 +127,11 @@
         <div class="ig-import-head">
           <div class="avatar head" aria-hidden="true"></div>
           <div>
-            <b>IG 上看到的店，兩步收進來</b>
-            <span class="muted small">截圖只拿來讀，不會存下來</span>
+            <b>上傳 IG 截圖，自動填好</b>
+            <span class="muted small">有店名、地址的那張最好；截圖只拿來讀，不會存下來</span>
           </div>
         </div>
-        <div class="ig-step"><span class="ig-num">1</span><span>在 IG 按「分享 → 複製連結」，貼在這裡</span></div>
-        <div class="ig-import-row">
-          <input type="url" id="igImportUrl" inputmode="url" maxlength="500" autocapitalize="off" autocorrect="off" spellcheck="false"
-            enterkeyhint="done" placeholder="https://www.instagram.com/p/…" aria-label="IG 連結" />
-          <button type="button" class="ig-import-go ghost" id="btnIgPaste">貼上</button>
-        </div>
-        <small class="ig-link-hint" id="igLinkHint" aria-live="polite"></small>
-        <div class="ig-step"><span class="ig-num">2</span><span>截一張這篇貼文的圖（有店名、地址的最好）</span></div>
-        <button type="button" class="ig-shot" id="btnShot">上傳截圖，自動填好</button>
+        <button type="button" class="ig-shot" id="btnShot">上傳截圖</button>
       </div>
       <div class="ai-status hidden" id="aiStatus"></div>
       <input type="file" accept="image/*" id="shotInput" hidden />
@@ -286,7 +278,7 @@
       </div>
 
       <button class="primary" id="btnSaveSettings">儲存設定</button>
-      <p class="muted small center">喵食口袋 v1.17 ・ 地圖資料 © OpenStreetMap</p>
+      <p class="muted small center">喵食口袋 v1.18 ・ 地圖資料 © OpenStreetMap</p>
     </div>
   </section>
 
@@ -359,7 +351,7 @@
   </svg>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-  <script src="food-art.js?v=1.17"></script>
-  <script src="app.js?v=1.17"></script>
+  <script src="food-art.js?v=1.18"></script>
+  <script src="app.js?v=1.18"></script>
 </body>
 </html>

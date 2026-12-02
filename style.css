@@ -330,28 +330,8 @@ a.pop-btn.ig { display: inline-block; text-decoration: none; background: transpa
 .ig-import-head { display: flex; align-items: center; gap: 10px; }
 .ig-import-head .avatar { width: 44px; height: 44px; flex-shrink: 0; }
 .ig-import-head b { display: block; font-family: var(--serif); }
-.ig-import-row { display: flex; gap: 8px; margin-top: 6px; }
-.ig-import-row input {
-  flex: 1; min-width: 0; font-size: 16px; padding: 10px 12px; border-radius: 10px;
-  border: 1px solid var(--line); background: #fff; color: var(--ink); outline: none;
-}
-.ig-import-row input:focus { border-color: var(--accent); }
-.ig-import-go {
-  flex-shrink: 0; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink);
-  border-radius: 10px; padding: 0 16px; font-family: var(--serif); font-weight: 700; font-size: .95rem; cursor: pointer;
-}
-.ig-import-go:disabled { opacity: .55; }
-.ig-import-go.ghost { background: transparent; color: var(--accent); }
-.ig-step { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: .88rem; }
-.ig-num {
-  flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center;
-  background: var(--accent); color: var(--accent-ink); font-size: .78rem; font-weight: 700;
-}
-.ig-link-hint { display: block; margin-top: 4px; font-size: .8rem; color: var(--accent); }
-.ig-link-hint:empty { display: none; }
-.ig-link-hint.bad { color: #A4553E; }
 .ig-shot {
-  display: block; width: 100%; margin-top: 8px; padding: 12px; border-radius: 10px; cursor: pointer;
+  display: block; width: 100%; margin-top: 12px; padding: 12px; border-radius: 10px; cursor: pointer;
   border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink);
   font-family: var(--serif); font-weight: 700; font-size: 1rem; letter-spacing: .06em;
 }

@@ -1,6 +1,6 @@
 /* =========================================================
    喵食口袋 — IG 看到就收藏的美食口袋名單
-   - 貼上 IG 連結存起來；上傳截圖 → Claude 讀出店名 / 地址 / 分類 / 品項（沒地址時可按「上網查地址」）
+   - 上傳截圖 → Claude 讀出店名 / 地址 / 分類 / 品項（沒地址時可按「上網查地址」）
    - 想吃分數、想吃 Top 3、拜訪後評分 + 美食回憶照片
    - 地圖 + GPS，靠近（預設 2 公里）時跳通知
    - 四隻貓主題切換
@@ -1042,8 +1042,6 @@ function openEdit(p = null) {
     f.elements.ig.value = p.ig || '';
     (p.items || []).forEach((it, i) => { if (f.elements['item' + i]) f.elements['item' + i].value = it || ''; });
   }
-  $('#igImportUrl').value = '';
-  $('#igLinkHint').textContent = '';
   $('#btnShot').disabled = false;
   $('#igImport').classList.toggle('hidden', !!p);
   $('#btnRemove').classList.toggle('hidden', !p);
@@ -1131,32 +1129,7 @@ const avatarHTML = still => `<div class="avatar" ${still ? 'style="animation:non
 const aiBtn = (attr, label) => `<button type="button" class="chip-btn shot-btn" ${attr}>${label}</button>`;
 const msgHTML = (text, btns = '') => `<div class="ai-msg"><span>${text}</span>${btns ? `<div class="ai-btns">${btns}</div>` : ''}</div>`;
 
-// ① IG 連結：只存進「IG 連結」欄，不叫 AI、不花錢
-function setIgLink(raw) {
-  const inp = $('#igImportUrl'), hint = $('#igLinkHint');
-  const txt = String(raw || '').trim();
-  const url = normIG(txt);
-  if (!url) {
-    hint.textContent = txt ? '這看起來不是連結，請貼上 instagram.com 的網址' : '';
-    hint.classList.toggle('bad', !!txt);
-    return false;
-  }
-  inp.value = url;
-  $('#editForm').elements.ig.value = url;
-  hint.textContent = '✓ 連結存好了，接著上傳這篇的截圖';
-  hint.classList.remove('bad');
-  return true;
-}
-
-async function pasteIgLink() {
-  const inp = $('#igImportUrl');
-  if (inp.value.trim()) return setIgLink(inp.value);
-  let text = '';
-  try { text = (await navigator.clipboard?.readText?.()) || ''; } catch {}
-  if (!text || !setIgLink(text)) { inp.focus(); if (!text) toast('在框裡長按就可以貼上', 2500); }
-}
-
-// ② 截圖：Claude 讀出店名、地址、分類、品項
+// 截圖：Claude 讀出店名、地址、分類、品項
 async function handleShot(file) {
   const d = draft;
   if (!d || d.aiBusy || !file) return;
@@ -1187,7 +1160,7 @@ async function handleShot(file) {
   }
 }
 
-// ③ 截圖上沒有地址：按了才上網查
+// 截圖上沒有地址：按了才上網查
 async function handleFindAddr() {
   const d = draft;
   if (!d || d.aiBusy) return;
@@ -1901,14 +1874,6 @@ function bindEvents() {
   };
 
   // 新增表單
-  $('#btnIgPaste').onclick = () => pasteIgLink();
-  const linkInp = $('#igImportUrl');
-  linkInp.addEventListener('paste', e => {
-    const t = e.clipboardData?.getData('text');
-    if (t && normIG(t)) { e.preventDefault(); setIgLink(t); }
-  });
-  linkInp.addEventListener('change', () => setIgLink(linkInp.value));
-  linkInp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); setIgLink(linkInp.value); linkInp.blur(); } });
   $('#btnShot').onclick = () => $('#shotInput').click();
   $('#aiStatus').addEventListener('click', e => {
     if (e.target.closest('[data-shot]')) $('#shotInput').click();
@@ -2062,7 +2027,7 @@ async function boot() {
 /* ---------- 自動更新 ----------
    iPhone 加到主畫面的 App 常常只是從背景叫回來、不會重新載入，所以：
    每次切回 App 都檢查有沒有新版；新版裝好就自動重新載入（正在看店家或填表單時，等離開 App 再載入）。 */
-const APP_VERSION = 'v1.17';
+const APP_VERSION = 'v1.18';
 let reloadPending = false;
 function reloadForUpdate() {
   const busy = draft || openDetailId || $$('.overlay').some(o => !o.classList.contains('hidden'));
