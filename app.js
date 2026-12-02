@@ -1,6 +1,6 @@
 /* =========================================================
-   喵食口袋 — IG 連結收藏美食口袋名單
-   - 貼上 IG 連結 → Claude 讀貼文（必要時上網查），填好店名 / 地址 / 分類 / 品項
+   喵食口袋 — IG 看到就收藏的美食口袋名單
+   - 貼上 IG 連結存起來；上傳截圖 → Claude 讀出店名 / 地址 / 分類 / 品項（沒地址時可按「上網查地址」）
    - 想吃分數、想吃 Top 3、拜訪後評分 + 美食回憶照片
    - 地圖 + GPS，靠近（預設 2 公里）時跳通知
    - 四隻貓主題切換
@@ -438,43 +438,22 @@ async function showSystemNotification(title, body, data = {}) {
 /* =========================================================
    Claude：讀 IG 連結，自動填好店家資料
    ========================================================= */
-// IG 貼文的「嵌入頁」是給其他網站內嵌用的公開頁面，通常不用登入就看得到說明文字和帳號
-function igEmbedUrl(url) {
-  try {
-    const seg = new URL(url).pathname.split('/').filter(Boolean);
-    const i = seg.findIndex(x => ['p', 'reel', 'reels', 'tv'].includes(x));
-    const code = i >= 0 && seg[i + 1];
-    return code && /^[\w-]{5,}$/.test(code) ? `https://www.instagram.com/p/${code}/embed/captioned/` : '';
-  } catch { return ''; }
-}
+// Instagram 禁止 Claude 讀它的網頁（robots.txt），不登入也看不到貼文文字，所以改成：連結只存起來、內容從截圖讀
+// 截圖上沒有地址時，使用者按「上網查地址」才用網路搜尋找（回答會帶引用來源，不能和 JSON 格式限制一起用，最後輸出 JSON 再解析）
+const ADDR_PROMPT = q => `幫我找這家餐廳的完整地址。
 
-// 網路搜尋的回答一定帶引用來源，不能和 JSON 格式限制一起用，所以請 Claude 最後輸出一段 JSON 再自己解析
-const IG_READ_PROMPT = (url, embed) => `使用者在 Instagram 上看到一家想吃的店，把連結貼給你，要存進美食口袋名單：
-${url}
-${embed ? `
-這篇貼文的公開嵌入頁（通常不用登入就看得到說明文字和帳號）：
-${embed}
-` : ''}
-步驟：
-${embed ? `1. 先用 web_fetch 讀「嵌入頁」，看貼文的說明文字、帳號、標記的地點。
-2. 嵌入頁讀不到或資訊不夠，再用 web_fetch 讀原本的連結。Instagram 常常要登入而讀不到，這很正常。
-3. 還是不夠，就用 web_search 補：可以搜尋這個連結、帳號名稱、或已經知道的店名＋地區＋地址。` : `1. 先用 web_fetch 讀這個連結，看帳號名稱、簡介和內容。Instagram 常常要登入而讀不到或只讀到一點點，這很正常。
-2. 讀不到或資訊不夠，就用 web_search 補：可以搜尋這個連結、網址裡的帳號名稱、或已經知道的店名＋地區＋地址。`}
-- 美食部落客、網紅、媒體的貼文介紹的是「別人的店」：要填的是被介紹的那家店，不是發文的帳號。
-
-要填的欄位：
-- name：店名（不含分店名）
-- branch：分店名，沒有就留空字串
-- address：完整地址（台灣地址用中文，例如「台北市大安區忠孝東路四段 1 號」）。貼文沒寫可以上網查，但要確定是同一家、同一間分店；查不到或沒把握就留空字串，不要猜或編造。
-- category：從清單中選最接近的一個：${CATS.join('、')}
-- dishes：貼文中提到的招牌品項名稱，最多 6 個，用簡短名稱
-- note：一句話重點（例如營業時間、價位、要不要訂位），沒有就留空字串
-
-如果連結跟餐廳或食物無關，is_restaurant 設為 false；完全讀不到內容、也搜尋不到這篇在講哪家店，readable 設為 false。
+店名：${q.name}
+${q.note ? `其他線索：${q.note}\n` : ''}${q.dishes.length ? `招牌品項：${q.dishes.join('、')}\n` : ''}${q.handle ? `IG 帳號：@${q.handle}\n` : ''}
+規則：
+- 用網路搜尋找，例如搜尋「店名 地址」「店名 Google 地圖」。
+- 有分店的話要確定是同一間分店；店名裡沒寫分店、又有好幾間的，found 設成 false。
+- 台灣地址用中文，例如「台北市大安區忠孝東路四段 1 號」。
+- 找不到或沒把握，found 設成 false，不要猜或編造。
 
 最後一定要輸出一段 JSON（放在最後，不要有其他文字跟在後面）：
-{"is_restaurant": true 或 false, "readable": true 或 false, "name": "", "branch": "", "address": "", "category": "", "dishes": [], "note": ""}`;
+{"found": true 或 false, "address": "完整地址", "reason": "一句話說明是在哪裡查到的"}`;
 
+// 截圖：上傳這篇 IG 的截圖，讓 Claude 讀出店家資料（截圖只拿來讀，不會存下來）
 // 連結讀不到時的備案：上傳截圖讓 Claude 看
 const SHOT_SCHEMA = {
   type: 'object',
@@ -490,7 +469,7 @@ const SHOT_SCHEMA = {
   required: ['is_restaurant', 'name', 'branch', 'address', 'category', 'dishes', 'note'],
   additionalProperties: false,
 };
-const SHOT_PROMPT = `這是使用者在 Instagram 上看到的餐廳貼文截圖，想存進美食口袋名單。請讀出：
+const SHOT_PROMPT = `這是使用者在 Instagram 上看到的餐廳貼文截圖（也可能是 Threads、廣告或其他網頁），想存進美食口袋名單。請讀出：
 - name：店名（不含分店名）。美食部落客介紹的貼文，要填被介紹的那家店，不是發文的帳號
 - branch：分店名，沒有就留空字串
 - address：完整地址，照截圖上的寫法（台灣地址用中文，例如「台北市大安區忠孝東路四段 1 號」）。截圖上沒寫就留空字串，不要猜或編造。
@@ -499,7 +478,7 @@ const SHOT_PROMPT = `這是使用者在 Instagram 上看到的餐廳貼文截圖
 - note：一句話重點（例如營業時間、價位、要不要訂位），沒有就留空字串
 如果截圖跟餐廳或食物無關，is_restaurant 設為 false，其他欄位留空。`;
 
-// 把 Claude 回來的資料整理乾淨（連結和截圖共用）
+// 把 Claude 回來的資料整理乾淨
 function cleanExtract(j) {
   const str = v => String(v || '').trim();
   return {
@@ -533,35 +512,31 @@ async function readScreenshot(base64, mediaType) {
   return cleanExtract(JSON.parse(text));
 }
 
-async function readIGPost(url) {
-  const fetchTool = { type: 'web_fetch_20260209', name: 'web_fetch', max_uses: 4, max_content_tokens: 12000 };
-  const searchTool = { type: 'web_search_20260209', name: 'web_search', max_uses: 3 };
+async function findAddress(q) {
+  const tool = { type: 'web_search_20260209', name: 'web_search', max_uses: 3 };
   const body = {
     model: settings.model || 'claude-opus-5-5',
     max_tokens: 8000,
     output_config: { effort: 'low' },
-    tools: [fetchTool, searchTool],
-    messages: [{ role: 'user', content: IG_READ_PROMPT(url, igEmbedUrl(url)) }],
+    tools: [tool],
+    messages: [{ role: 'user', content: ADDR_PROMPT(q) }],
   };
-  // 帳號或模型不支援新版工具（動態篩選）就退回基本版；連基本版 web_fetch 都不行，就只用搜尋
   const retry400 = t => {
-    if (!/web_fetch|web_search|tool|beta/i.test(t)) return false;
-    if (fetchTool.type === 'web_fetch_20260209') { fetchTool.type = 'web_fetch_20250910'; searchTool.type = 'web_search_20250305'; return true; }
-    if (body.tools.includes(fetchTool)) { body.tools = [searchTool]; return true; }
-    return false;
+    if (tool.type === 'web_search_20250305' || !/web_search|allowed_callers|tool/i.test(t)) return false;
+    tool.type = 'web_search_20250305'; return true;
   };
   let data, content = [];
   for (let turn = 0; turn < 3; turn++) {
     data = await claudeRequest(body, { retry400 });
     content = [...content, ...(data.content || [])];
     if (data.stop_reason !== 'pause_turn') break;
-    body.messages = [body.messages[0], { role: 'assistant', content }]; // 還沒讀完，原封不動送回去繼續
+    body.messages = [body.messages[0], { role: 'assistant', content }]; // 搜尋還沒做完，原封不動送回去繼續
   }
-  if (data.stop_reason === 'refusal') throw new Error('這個連結無法處理，請手動輸入');
-  const text = content.filter(b => b.type === 'text').map(b => b.text).join('');
-  const j = parseLastJSON(text, 'is_restaurant');
+  if (data.stop_reason === 'refusal') throw new Error('Claude 無法處理這家');
+  const j = parseLastJSON(content.filter(b => b.type === 'text').map(b => b.text).join(''));
   if (!j) throw new Error('沒有收到結果');
-  return cleanExtract(j);
+  const address = String(j.address || '').trim().slice(0, 120);
+  return { found: !!(j.found && address), address, reason: String(j.reason || '').trim().slice(0, 120) };
 }
 
 // 呼叫 Claude Messages API（瀏覽器直接呼叫）。retry(text) 回傳 true 時，會用改過的 body 再送一次
@@ -1068,7 +1043,8 @@ function openEdit(p = null) {
     (p.items || []).forEach((it, i) => { if (f.elements['item' + i]) f.elements['item' + i].value = it || ''; });
   }
   $('#igImportUrl').value = '';
-  $('#btnIgImport').disabled = false;
+  $('#igLinkHint').textContent = '';
+  $('#btnShot').disabled = false;
   $('#igImport').classList.toggle('hidden', !!p);
   $('#btnRemove').classList.toggle('hidden', !p);
   $('#aiStatus').className = 'ai-status hidden';
@@ -1138,7 +1114,7 @@ function setAiStatus(kind, html) {
   el.innerHTML = html;
 }
 
-// 把 Claude 讀到的資料填進表單（連結和截圖共用）
+// 把 Claude 從截圖讀到的資料填進表單
 function applyExtract(d, r) {
   const f = $('#editForm');
   if (r.name) f.elements.name.value = r.name + (r.branch ? ' ' + r.branch : '');
@@ -1152,75 +1128,92 @@ function applyExtract(d, r) {
 }
 
 const avatarHTML = still => `<div class="avatar" ${still ? 'style="animation:none"' : ''} aria-hidden="true"></div>`;
-// 連結讀不到時才出現的備案按鈕
-const shotBtn = label => `<button type="button" class="chip-btn shot-btn" data-shot>${label}</button>`;
+const aiBtn = (attr, label) => `<button type="button" class="chip-btn shot-btn" ${attr}>${label}</button>`;
+const msgHTML = (text, btns = '') => `<div class="ai-msg"><span>${text}</span>${btns ? `<div class="ai-btns">${btns}</div>` : ''}</div>`;
 
-// 貼上 IG 連結 → Claude 讀貼文，把下面的表格填好（連結本身也會填進「IG 連結」）
-async function handleIgImport(raw) {
-  const d = draft;
-  if (!d || d.aiBusy) return;
-  const inp = $('#igImportUrl');
-  let text = raw ?? inp.value;
-  if (!String(text || '').trim() && navigator.clipboard?.readText) {
-    try { text = await navigator.clipboard.readText(); } catch {}
-  }
-  const url = normIG(text);
+// ① IG 連結：只存進「IG 連結」欄，不叫 AI、不花錢
+function setIgLink(raw) {
+  const inp = $('#igImportUrl'), hint = $('#igLinkHint');
+  const txt = String(raw || '').trim();
+  const url = normIG(txt);
   if (!url) {
-    inp.focus();
-    return toast(String(text || '').trim() ? '這不是 IG 連結，請貼上 instagram.com 的網址' : '先把 IG 連結貼在框裡', 3500);
+    hint.textContent = txt ? '這看起來不是連結，請貼上 instagram.com 的網址' : '';
+    hint.classList.toggle('bad', !!txt);
+    return false;
   }
   inp.value = url;
   $('#editForm').elements.ig.value = url;
-  if (!/instagram\.com|instagr\.am/i.test(url)) return setAiStatus('err', '這不是 IG 的連結，已經幫你放進「IG 連結」欄，其他請手動填寫。');
-  if (!settings.apiKey) return setAiStatus('err', '連結已經放進「IG 連結」欄。還沒設定 Claude API Key，其他要手動填；到右上角設定好就能自動填。');
-  setAiStatus('', `${avatarHTML()}<span>${esc(curCatName())}正在看這篇 IG…（大約 10–40 秒）</span>`);
-  d.aiBusy = true; updateSaveBtn(); $('#btnIgImport').disabled = true;
-  try {
-    const r = await readIGPost(url);
-    if (draft !== d) return; // 使用者已關閉
-    if (!r.readable && !r.name) {
-      setAiStatus('err', `<div class="ai-msg"><span>讀不到這篇的內容（IG 要登入才給看）。連結已經存好；在 IG 截一張這篇的圖，${esc(curCatName())}就能從圖上讀。</span>${shotBtn('改用截圖')}</div>`);
-      return;
-    }
-    if (!r.is_restaurant) { setAiStatus('err', '這篇好像不是在介紹餐廳，連結已經存好，其他請手動填寫。'); return; }
-    applyExtract(d, r);
-    setAiStatus('ok', r.address
-      ? `${avatarHTML(true)}<span>填好了！請確認一下資料。</span>`
-      : `${avatarHTML(true)}<div class="ai-msg"><span>填好了，但查不到確定的地址。貼文截圖上有地址的話，可以上傳讓${esc(curCatName())}補上。</span>${shotBtn('上傳截圖補地址')}</div>`);
-  } catch (e) {
-    console.error(e);
-    if (draft !== d) return;
-    setAiStatus('err', e.status === 401
-      ? esc(e.message)
-      : `<div class="ai-msg"><span>讀取失敗：${esc(e.message)}。連結已經存好，可以改用截圖，或手動填寫。</span>${shotBtn('改用截圖')}</div>`);
-  } finally {
-    d.aiBusy = false;
-    if (draft === d) { updateSaveBtn(); $('#btnIgImport').disabled = false; }
-  }
+  hint.textContent = '✓ 連結存好了，接著上傳這篇的截圖';
+  hint.classList.remove('bad');
+  return true;
 }
 
-// 備案：連結讀不到時，上傳 IG 截圖讓 Claude 看（截圖只拿來讀，不會存下來）
+async function pasteIgLink() {
+  const inp = $('#igImportUrl');
+  if (inp.value.trim()) return setIgLink(inp.value);
+  let text = '';
+  try { text = (await navigator.clipboard?.readText?.()) || ''; } catch {}
+  if (!text || !setIgLink(text)) { inp.focus(); if (!text) toast('在框裡長按就可以貼上', 2500); }
+}
+
+// ② 截圖：Claude 讀出店名、地址、分類、品項
 async function handleShot(file) {
   const d = draft;
   if (!d || d.aiBusy || !file) return;
   if (!file.type.startsWith('image/')) return toast('請選擇圖片檔');
+  if (!settings.apiKey) return setAiStatus('err', '還沒設定 Claude API Key，請先手動填寫；到右上角設定好就能從截圖自動填。');
   let img;
   try { img = await loadImage(file); } catch (e) { return toast(e.message); }
   setAiStatus('', `${avatarHTML()}<span>${esc(curCatName())}正在看截圖…</span>`);
-  d.aiBusy = true; updateSaveBtn(); $('#btnIgImport').disabled = true;
+  d.aiBusy = true; updateSaveBtn(); $('#btnShot').disabled = true;
   try {
     const dataUrl = drawScaled(img, 1568).toDataURL('image/jpeg', 0.85);
     const r = await readScreenshot(dataUrl.split(',')[1], 'image/jpeg');
-    if (draft !== d) return;
-    if (!r.is_restaurant || !r.name && !r.address) { setAiStatus('err', `<div class="ai-msg"><span>這張圖上看不出是哪家店，可以換一張，或手動填寫。</span>${shotBtn('換一張截圖')}</div>`); return; }
+    if (draft !== d) return; // 使用者已關閉
+    if (!r.is_restaurant || (!r.name && !r.address)) {
+      setAiStatus('err', msgHTML('這張圖上看不出是哪家店，可以換一張（有店名、地址的那一張最好），或手動填寫。', aiBtn('data-shot', '換一張截圖')));
+      return;
+    }
     applyExtract(d, r);
-    setAiStatus('ok', `${avatarHTML(true)}<span>從截圖讀好了！${r.address ? '' : '截圖上沒有地址，'}請確認一下資料。</span>`);
+    d.lastShot = r;
+    if (r.address) setAiStatus('ok', `${avatarHTML(true)}<span>填好了！請確認一下資料。</span>`);
+    else setAiStatus('ok', `${avatarHTML(true)}${msgHTML(`填好了，但截圖上沒有地址。可以換一張有地址的截圖，或讓${esc(curCatName())}上網查（約 US$0.03）。`, aiBtn('data-find-addr', '上網查地址') + aiBtn('data-shot', '換一張截圖'))}`);
   } catch (e) {
     console.error(e);
-    if (draft === d) setAiStatus('err', `<div class="ai-msg"><span>截圖解析失敗：${esc(e.message)}。可以再試一次，或手動填寫。</span>${shotBtn('再試一次')}</div>`);
+    if (draft === d) setAiStatus('err', e.status === 401 ? esc(e.message) : msgHTML(`截圖解析失敗：${esc(e.message)}。可以再試一次，或手動填寫。`, aiBtn('data-shot', '再試一次')));
   } finally {
     d.aiBusy = false;
-    if (draft === d) { updateSaveBtn(); $('#btnIgImport').disabled = false; }
+    if (draft === d) { updateSaveBtn(); $('#btnShot').disabled = false; }
+  }
+}
+
+// ③ 截圖上沒有地址：按了才上網查
+async function handleFindAddr() {
+  const d = draft;
+  if (!d || d.aiBusy) return;
+  const f = $('#editForm');
+  const name = f.elements.name.value.trim();
+  if (!name) { f.elements.name.focus(); return toast('先填店名才能查地址'); }
+  let handle = '';
+  try {
+    const seg = new URL(normIG(f.elements.ig.value) || 'x:').pathname.split('/').filter(Boolean);
+    if (seg.length && !['p', 'reel', 'reels', 'tv', 'stories'].includes(seg[0])) handle = seg[0];
+  } catch {}
+  setAiStatus('', `${avatarHTML()}<span>${esc(curCatName())}正在上網查「${esc(name)}」的地址…</span>`);
+  d.aiBusy = true; updateSaveBtn(); $('#btnShot').disabled = true;
+  try {
+    const r = await findAddress({ name, note: d.lastShot?.note || '', dishes: d.lastShot?.dishes || [], handle });
+    if (draft !== d) return;
+    if (!r.found) { setAiStatus('err', msgHTML(`查不到確定的地址${r.reason ? `（${esc(r.reason)}）` : ''}，可以換一張有地址的截圖，或自己填。`, aiBtn('data-shot', '換一張截圖'))); return; }
+    f.elements.address.value = r.address;
+    checkDraftDup();
+    setAiStatus('ok', `${avatarHTML(true)}<span>查到地址了${r.reason ? `：${esc(r.reason)}` : ''}。請確認一下是不是這間。</span>`);
+  } catch (e) {
+    console.error(e);
+    if (draft === d) setAiStatus('err', msgHTML(`查地址失敗：${esc(e.message)}。`, aiBtn('data-find-addr', '再查一次')));
+  } finally {
+    d.aiBusy = false;
+    if (draft === d) { updateSaveBtn(); $('#btnShot').disabled = false; }
   }
 }
 
@@ -1908,15 +1901,29 @@ function bindEvents() {
   };
 
   // 新增表單
-  $('#btnIgImport').onclick = () => handleIgImport();
-  $('#igImportUrl').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); handleIgImport(); } });
-  // 在框裡貼上 IG 連結就直接開始讀，不用再按按鈕
-  $('#igImportUrl').addEventListener('paste', e => {
+  $('#btnIgPaste').onclick = () => pasteIgLink();
+  const linkInp = $('#igImportUrl');
+  linkInp.addEventListener('paste', e => {
     const t = e.clipboardData?.getData('text');
-    if (t && normIG(t)) { e.preventDefault(); handleIgImport(t); }
+    if (t && normIG(t)) { e.preventDefault(); setIgLink(t); }
   });
-  $('#aiStatus').addEventListener('click', e => { if (e.target.closest('[data-shot]')) $('#shotInput').click(); });
+  linkInp.addEventListener('change', () => setIgLink(linkInp.value));
+  linkInp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); setIgLink(linkInp.value); linkInp.blur(); } });
+  $('#btnShot').onclick = () => $('#shotInput').click();
+  $('#aiStatus').addEventListener('click', e => {
+    if (e.target.closest('[data-shot]')) $('#shotInput').click();
+    if (e.target.closest('[data-find-addr]')) handleFindAddr();
+  });
   $('#shotInput').onchange = e => { handleShot(e.target.files[0]); e.target.value = ''; };
+  // 電腦上：直接貼上或拖曳截圖也可以
+  document.addEventListener('paste', e => {
+    if ($('#sheetEdit').classList.contains('hidden') || !draft || draft.id) return;
+    const f = [...(e.clipboardData?.files || [])].find(x => x.type.startsWith('image/'));
+    if (f) { e.preventDefault(); handleShot(f); }
+  });
+  const igBox = $('#igImport');
+  igBox.addEventListener('dragover', e => e.preventDefault());
+  igBox.addEventListener('drop', e => { e.preventDefault(); const f = [...e.dataTransfer.files].find(x => x.type.startsWith('image/')); if (f) handleShot(f); });
   $('#btnRemove').onclick = () => { const p = draft?.id && places.find(x => x.id === draft.id); if (p) removePlace(p); };
   $('#catPicker').onclick = e => {
     const b = e.target.closest('[data-pick]'); if (!b) return;
@@ -2055,7 +2062,7 @@ async function boot() {
 /* ---------- 自動更新 ----------
    iPhone 加到主畫面的 App 常常只是從背景叫回來、不會重新載入，所以：
    每次切回 App 都檢查有沒有新版；新版裝好就自動重新載入（正在看店家或填表單時，等離開 App 再載入）。 */
-const APP_VERSION = 'v1.16';
+const APP_VERSION = 'v1.17';
 let reloadPending = false;
 function reloadForUpdate() {
   const busy = draft || openDetailId || $$('.overlay').some(o => !o.classList.contains('hidden'));

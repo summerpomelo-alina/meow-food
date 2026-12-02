@@ -1,7 +1,7 @@
 {
   "name": "喵食口袋",
   "short_name": "喵食口袋",
-  "description": "貼上 IG 連結就能收藏的美食口袋名單，由家裡四隻貓陪你覓食。",
+  "description": "IG 上看到就收藏的美食口袋名單，由家裡四隻貓陪你覓食。",
   "lang": "zh-Hant",
   "start_url": "./",
   "scope": "./",
